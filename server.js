@@ -748,20 +748,38 @@ function provisionCupsPrinter(name, ip) {
   });
 }
 
-function provisionSaneAirscan(name, ip) {
+// Names must be bare, quoted airscan.conf keys: strip characters that would break the config line.
+const airscanName = n => String(n||'').replace(/["\r\n]/g, '').trim();
+// The quoted device name an airscan.conf line defines, or null for any other line.
+const airscanKey = line => { const m = String(line).match(/^\s*"([^"]*)"\s*=/); return m ? m[1] : null; };
+const readAirscan = () => { try { return fs.readFileSync(AIRSCAN_CONF, 'utf8'); } catch { return ''; } };
+const hasAirscanEntry = name => readAirscan().split('\n').some(l => airscanKey(l) === airscanName(name));
+// Removes the scanner entries for these printer names, so a deleted or changed printer
+// doesn't leave a scanner behind that points at an old address.
+function removeSaneAirscan(names) {
+  const drop = new Set(names.map(airscanName).filter(Boolean));
+  const conf = readAirscan();
+  const lines = conf.split('\n');
+  const kept = lines.filter(l => !drop.has(airscanKey(l)));
+  if (kept.length !== lines.length) { try { fs.writeFileSync(AIRSCAN_CONF, kept.join('\n')); } catch {} scanDevicesCache.at = 0; }
+}
+// Adds or replaces the scanner entry for a printer. oldNames covers a rename.
+function provisionSaneAirscan(name, ip, oldNames = []) {
   return new Promise(resolve => {
-    // Name must be a bare, quoted airscan.conf key — strip characters that would break the config line.
-    const safeName = String(name).replace(/["\r\n]/g, '').trim();
+    const safeName = airscanName(name);
     const entryLine = `  "${safeName}" = http://${ip}:80/eSCL`;
     try {
-      let conf = '';
-      try { conf = fs.readFileSync(AIRSCAN_CONF, 'utf8'); } catch { conf = ''; }
+      let conf = readAirscan();
+      const existing = conf.split('\n').filter(l => airscanKey(l) === safeName);
+      const stale = oldNames.map(airscanName).filter(n => n && n !== safeName && hasAirscanEntry(n));
+      // Exactly this entry already, and nothing left over from a rename? Nothing to do.
+      if (existing.length === 1 && existing[0].trim() === entryLine.trim() && !stale.length)
+        return resolve({ok:true, note:'already configured'});
 
-      // Already present for this exact name+ip? nothing to do.
-      const already = conf.split('\n').some(l => l.includes(`"${safeName}"`) && l.includes(ip));
-      if (already) return resolve({ok:true, note:'already configured'});
-
-      const lines = conf.split('\n');
+      // Drop every entry for this printer (old address, old name), then add the current one.
+      const drop = new Set([safeName, ...stale]);
+      const lines = conf.split('\n').filter(l => !drop.has(airscanKey(l)));
+      scanDevicesCache.at = 0;
       // Only match a real, uncommented "[devices]" section header — not the one in the
       // instructional comment block at the top of the default template.
       const headerIdxs = lines.reduce((acc,l,i) => { if (/^\s*\[devices\]\s*$/.test(l)) acc.push(i); return acc; }, []);
@@ -773,6 +791,7 @@ function provisionSaneAirscan(name, ip) {
         lines.splice(insertAt, 0, entryLine);
         conf = lines.join('\n');
       } else {
+        conf = lines.join('\n');
         conf = conf.trim() + (conf.trim() ? '\n\n' : '') + `[devices]\n${entryLine}\n`;
       }
       fs.writeFileSync(AIRSCAN_CONF, conf);
@@ -783,10 +802,10 @@ function provisionSaneAirscan(name, ip) {
   });
 }
 
-async function autoProvisionPrinter(name, ip) {
+async function autoProvisionPrinter(name, ip, oldNames = []) {
   const [cups, scan] = await Promise.all([
     provisionCupsPrinter(name, ip),
-    provisionSaneAirscan(name, ip),
+    provisionSaneAirscan(name, ip, oldNames),
   ]);
   return { cups, scan };
 }
@@ -1171,15 +1190,22 @@ app.put('/api/printers/:id', demoLocked, async (req,res) => {
   const idx=PRINTERS.findIndex(p=>p.id===Number(req.params.id));
   if (idx===-1) return res.status(404).json({error:'not found'});
   const {autoProvision, ...rest} = req.body;
+  const before = PRINTERS[idx];
   PRINTERS[idx]={...PRINTERS[idx],...rest,id:PRINTERS[idx].id,alertsEnabled:rest.alertsEnabled!==undefined?rest.alertsEnabled:PRINTERS[idx].alertsEnabled};
+  const now = PRINTERS[idx];
   savePrinters(); refreshAll();
   if (autoProvision) {
-    const provision = await autoProvisionPrinter(PRINTERS[idx].name, PRINTERS[idx].ip);
+    const provision = await autoProvisionPrinter(now.name, now.ip, [before.name]);
     return res.json({ok:true, provision});
   }
+  // A new address or name still has to reach the scanner, if this printer has one set up.
+  if ((before.ip !== now.ip || before.name !== now.name) && hasAirscanEntry(before.name))
+    await provisionSaneAirscan(now.name, now.ip, [before.name]);
   res.json({ok:true});
 });
 app.delete('/api/printers/:id', demoLocked, (req,res) => {
+  const gone = PRINTERS.find(p=>p.id===Number(req.params.id));
+  if (gone) removeSaneAirscan([gone.name]);
   PRINTERS=PRINTERS.filter(p=>p.id!==Number(req.params.id));
   cache.data=cache.data.filter(p=>p.id!==Number(req.params.id));
   savePrinters(); res.json({ok:true});
