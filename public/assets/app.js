@@ -452,9 +452,9 @@ RENDER.scans = async (c, params) => {
       <div id="scan-status" style="margin-top:12px"></div>
     </div>
     <div class="card">
-      <div class="card-head"><div><div class="card-title">Scanned files</div><div class="card-desc">${scans.length} file${scans.length === 1 ? '' : 's'}</div></div></div>
-      ${scans.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th class="hide-sm">Size</th><th>Date</th><th></th></tr></thead><tbody>
-        ${scans.map(s => `<tr><td><div class="row">${icon('file', 'sm')}<span class="mono">${esc(s.name)}</span></div></td><td class="hide-sm muted">${fmtSize(s.size)}</td><td class="muted">${new Date(s.mtime).toLocaleString()}</td>
+      <div class="card-head"><div><div class="card-title">Scanned files</div><div class="card-desc">${scans.length} file${scans.length === 1 ? '' : 's'}${isAdmin() ? ' · everyone\'s scans' : ' · only you can see these'}</div></div></div>
+      ${scans.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th>${isAdmin() ? '<th>From</th>' : ''}<th class="hide-sm">Size</th><th>Date</th><th></th></tr></thead><tbody>
+        ${scans.map(s => `<tr><td><div class="row">${icon('file', 'sm')}<span class="mono">${esc(s.name)}</span></div></td>${isAdmin() ? `<td class="muted">${s.owner ? esc(s.owner) : 'Scan folder'}</td>` : ''}<td class="hide-sm muted">${fmtSize(s.size)}</td><td class="muted">${new Date(s.mtime).toLocaleString()}</td>
           <td class="actions"><a class="btn btn-secondary btn-sm" href="/api/scans/download/${encodeURIComponent(s.name)}">${icon('download', 'sm')}<span class="hide-sm">Download</span></a>
           <button class="icon-btn danger" data-action="delete-scan" data-name="${esc(s.name)}" aria-label="Delete">${icon('trash', 'sm')}</button></td></tr>`).join('')}
       </tbody></table></div>` : emptyState('inbox', 'No scans yet', 'Scan something above, or send scans from the printer to the shared folder.', '', true)}

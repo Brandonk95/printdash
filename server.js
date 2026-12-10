@@ -126,7 +126,7 @@ const USER_ALLOWED = [
   /^\/api\/printers$/, /^\/api\/printers\/refresh$/,
   /^\/api\/cups\/printers$/, /^\/api\/print$/, /^\/api\/cups\/jobs$/,
   /^\/api\/cups\/jobs\/[^/]+\/status$/, /^\/api\/cups\/jobs\/[^/]+\/cancel$/,
-  /^\/api\/simple\/status$/,
+  /^\/api\/simple\/status$/, /^\/api\/simple\/scan/,
   /^\/api\/scans/,
 ];
 const PUBLIC_PATHS = [/^\/login$/, /^\/api\/login$/, /^\/assets\//, /^\/k\/[a-f0-9]+$/, /^\/manifest\.json$/, /^\/sw\.js$/, /^\/healthz$/];
@@ -939,6 +939,66 @@ function listScans() {
   } catch { return []; }
 }
 
+// Who made each scan. Regular users only see their own; admins see everything, including
+// files that arrive in the folder some other way (e.g. the printer's own "scan to folder").
+const SCAN_OWNERS_FILE = dataPath('scan-owners.json');
+let scanOwners = {};
+try { scanOwners = JSON.parse(fs.readFileSync(SCAN_OWNERS_FILE, 'utf8')) || {}; } catch {}
+function setScanOwner(name, username) {
+  if (username) scanOwners[name] = username; else delete scanOwners[name];
+  writeJson(SCAN_OWNERS_FILE, scanOwners);
+}
+function canSeeScan(user, name) {
+  return !!user && (user.role === 'admin' || scanOwners[name] === user.username);
+}
+function listScansFor(user) {
+  return listScans()
+    .filter(s => canSeeScan(user, s.name))
+    .map(s => user.role === 'admin' ? { ...s, owner: scanOwners[s.name] || '' } : s);
+}
+
+// Wraps baseline/progressive JPEG pages in a PDF without re-encoding them.
+function jpegInfo(buf) {
+  let i = 2;
+  while (i < buf.length) {
+    if (buf[i] !== 0xFF) { i++; continue; }
+    const m = buf[i+1];
+    if (m >= 0xC0 && m <= 0xCF && ![0xC4, 0xC8, 0xCC].includes(m))
+      return { height: buf.readUInt16BE(i+5), width: buf.readUInt16BE(i+7), comps: buf[i+9] };
+    i += 2 + buf.readUInt16BE(i+2);
+  }
+  throw new Error('Not a JPEG image');
+}
+function jpegsToPdf(images, dpi) {
+  const chunks = [], offsets = [];
+  let size = 0;
+  const put = b => { const x = Buffer.isBuffer(b) ? b : Buffer.from(b, 'latin1'); chunks.push(x); size += x.length; };
+  const obj = (n, body) => { offsets[n] = size; put(n + ' 0 obj\n'); body(); put('\nendobj\n'); };
+  const n = images.length, kids = [];
+  for (let k = 0; k < n; k++) kids.push((3 + k*3) + ' 0 R');
+  put('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+  obj(1, () => put('<< /Type /Catalog /Pages 2 0 R >>'));
+  obj(2, () => put('<< /Type /Pages /Kids [' + kids.join(' ') + '] /Count ' + n + ' >>'));
+  images.forEach((img, k) => {
+    const { width, height, comps } = jpegInfo(img);
+    const pw = (width * 72 / dpi).toFixed(2), ph = (height * 72 / dpi).toFixed(2);
+    const page = 3 + k*3, im = page + 1, cs = page + 2;
+    const content = 'q ' + pw + ' 0 0 ' + ph + ' 0 0 cm /Im0 Do Q';
+    obj(page, () => put('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + pw + ' ' + ph + '] /Resources << /XObject << /Im0 ' + im + ' 0 R >> >> /Contents ' + cs + ' 0 R >>'));
+    obj(im, () => {
+      const space = comps === 1 ? '/DeviceGray' : comps === 4 ? '/DeviceCMYK /Decode [1 0 1 0 1 0 1 0]' : '/DeviceRGB';
+      put('<< /Type /XObject /Subtype /Image /Width ' + width + ' /Height ' + height + ' /ColorSpace ' + space + ' /BitsPerComponent 8 /Filter /DCTDecode /Length ' + img.length + ' >>\nstream\n');
+      put(img); put('\nendstream');
+    });
+    obj(cs, () => put('<< /Length ' + content.length + ' >>\nstream\n' + content + '\nendstream'));
+  });
+  const total = 3 + n*3, xref = size;
+  let x = 'xref\n0 ' + total + '\n0000000000 65535 f \n';
+  for (let k = 1; k < total; k++) x += String(offsets[k]).padStart(10, '0') + ' 00000 n \n';
+  put(x + 'trailer\n<< /Size ' + total + ' /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n');
+  return Buffer.concat(chunks);
+}
+
 // ── eSCL scan trigger (scanimage / sane-airscan) ───────────────────────────────
 let scanDevicesCache = { devices: [], at: 0 };
 const SCAN_DEVICES_TTL_MS = 30 * 1000;
@@ -958,7 +1018,7 @@ function listScanDevices(forceRefresh) {
     });
   });
 }
-function triggerScan(deviceId, source) {
+function triggerScan(deviceId, source, username) {
   return new Promise((resolve, reject) => {
     if (!deviceId) return reject(new Error('No scanner device specified'));
     const file = path.join(SCAN_DIR, `scan-${Date.now()}.pdf`);
@@ -966,6 +1026,7 @@ function triggerScan(deviceId, source) {
     if (source && source !== 'Flatbed') args.push('--source', source);
     execFile('scanimage', args, { timeout: 120000 }, (err, stdout, stderr) => {
       if (err) return reject(new Error(stderr || err.message));
+      setScanOwner(path.basename(file), username);
       resolve(path.basename(file));
     });
   });
@@ -1075,17 +1136,19 @@ app.post('/api/print', upload.single('file'), async (req,res) => {
 });
 
 // Scans
-app.get('/api/scans', (_req,res) => res.json({scans:listScans(), dir:SCAN_DIR}));
+app.get('/api/scans', (req,res) => res.json({scans:listScansFor(req.user), ...(req.user.role === 'admin' ? {dir:SCAN_DIR} : {})}));
 app.get('/api/scans/download/:name', (req,res) => {
   const name = path.basename(req.params.name);
   const full = path.join(SCAN_DIR, name);
-  if (!fs.existsSync(full)) return res.status(404).json({error:'not found'});
+  // Someone else's scan looks exactly like a missing one.
+  if (!canSeeScan(req.user, name) || !fs.existsSync(full)) return res.status(404).json({error:'not found'});
   res.download(full);
 });
 app.delete('/api/scans/:name', (req,res) => {
   const name = path.basename(req.params.name);
   const full = path.join(SCAN_DIR, name);
-  try { fs.unlinkSync(full); res.json({ok:true}); }
+  if (!canSeeScan(req.user, name)) return res.status(404).json({error:'not found'});
+  try { fs.unlinkSync(full); setScanOwner(name, null); res.json({ok:true}); }
   catch { res.status(500).json({error:'could not delete'}); }
 });
 function deviceMatchesAllowed(deviceId, allowed) {
@@ -1105,7 +1168,7 @@ app.post('/api/scans/trigger', async (req,res) => {
   if (allowed && !deviceMatchesAllowed(device, allowed)) {
     return res.status(403).json({error:'Not permitted to scan from this device'});
   }
-  try { const name = await triggerScan(device, source); res.json({ok:true, name}); }
+  try { const name = await triggerScan(device, source, req.user.username); res.json({ok:true, name}); }
   catch(e) { res.status(500).json({error:e.message}); }
 });
 
@@ -1231,6 +1294,75 @@ app.get('/api/simple/status', async (req,res) => {
   });
 });
 
+// ── Simple mode: scan page by page, then save as one PDF ──────────────────────
+// Pages wait in a per-user folder until "Done", which turns them into a PDF in the
+// scan folder owned by that user. Only one scan per user runs at a time.
+const SCAN_DPI = 200, MAX_SCAN_PAGES = 30;
+const scanBusy = new Set();
+const pendingDir = user => path.join(UPLOAD_DIR, 'scan-pages', crypto.createHash('sha256').update(user.username).digest('hex').slice(0, 16));
+const pendingPages = user => { try { return fs.readdirSync(pendingDir(user)).filter(f => /^p\d+\.jpg$/.test(f)).sort(); } catch { return []; } };
+const clearPending = user => { try { fs.rmSync(pendingDir(user), { recursive: true, force: true }); } catch {} };
+// The scanner on this person's printer: limited to printers they may use, preferring
+// the one simple mode always prints to.
+async function pickScanner(user) {
+  let devices = await listScanDevices(false);
+  const allowed = allowedPrinterObjs(user);
+  if (allowed) devices = devices.filter(d => deviceMatchesAllowed(d.id, allowed));
+  const pref = user.simplePrinter && PRINTERS.find(p => p.name.toLowerCase() === user.simplePrinter.toLowerCase());
+  return (pref && pref.ip && devices.find(d => d.id.includes(pref.ip))) || devices[0] || null;
+}
+app.get('/api/simple/scanner', async (req,res) => {
+  const d = await pickScanner(req.user);
+  const pages = pendingPages(req.user);
+  // "last" lets the page pick up an unfinished scan, e.g. after a phone reloaded it.
+  res.json({ scanner: d ? { label: d.label } : null, pages: pages.length, last: pages.length ? pages[pages.length-1].replace(/\.jpg$/, '') : null });
+});
+app.post('/api/simple/scan/page', async (req,res) => {
+  const user = req.user;
+  if (scanBusy.has(user.username)) return res.status(409).json({error:'A scan is already running'});
+  if (pendingPages(user).length >= MAX_SCAN_PAGES) return res.status(400).json({error:'That is the most pages one scan can hold. Tap Done to save them.'});
+  const dev = await pickScanner(user);
+  if (!dev) return res.status(404).json({error:'No scanner found'});
+  const dir = pendingDir(user);
+  fs.mkdirSync(dir, { recursive: true });
+  const id = 'p' + Date.now();
+  const file = path.join(dir, id + '.jpg');
+  const mode = (req.body && req.body.color) === 'gray' ? 'Gray' : 'Color';
+  scanBusy.add(user.username);
+  execFile('scanimage', ['-d', dev.id, '--format=jpeg', '--resolution', String(SCAN_DPI), '--mode', mode, '-o', file], { timeout: 120000 }, (err, _o, stderr) => {
+    scanBusy.delete(user.username);
+    if (err || !fs.existsSync(file)) { try { fs.unlinkSync(file); } catch {} return res.status(500).json({error:(stderr||'').trim() || (err && err.message) || 'Scan failed'}); }
+    res.json({ ok:true, id, pages: pendingPages(user).length });
+  });
+});
+app.get('/api/simple/scan/page/:id', (req,res) => {
+  const id = String(req.params.id);
+  if (!/^p\d+$/.test(id)) return res.status(404).end();
+  const file = path.join(pendingDir(req.user), id + '.jpg');
+  if (!fs.existsSync(file)) return res.status(404).end();
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(file);
+});
+app.delete('/api/simple/scan/page/:id', (req,res) => {
+  const id = String(req.params.id);
+  if (/^p\d+$/.test(id)) { try { fs.unlinkSync(path.join(pendingDir(req.user), id + '.jpg')); } catch {} }
+  res.json({ ok:true, pages: pendingPages(req.user).length });
+});
+app.delete('/api/simple/scan', (req,res) => { clearPending(req.user); res.json({ok:true}); });
+app.post('/api/simple/scan/finish', (req,res) => {
+  const user = req.user, pages = pendingPages(user);
+  if (!pages.length) return res.status(400).json({error:'Nothing has been scanned yet'});
+  try {
+    const pdf = jpegsToPdf(pages.map(f => fs.readFileSync(path.join(pendingDir(user), f))), SCAN_DPI);
+    const stamp = new Date().toISOString().replace(/[-:]/g,'').replace('T','-').slice(0,15);
+    const name = 'scan-' + stamp + '-' + crypto.randomBytes(2).toString('hex') + '.pdf';
+    fs.writeFileSync(path.join(SCAN_DIR, name), pdf);
+    setScanOwner(name, user.username);
+    clearPending(user);
+    res.json({ ok:true, name, pages: pages.length });
+  } catch (e) { res.status(500).json({error:e.message}); }
+});
+
 // Remembers who sent each job so regular users can cancel their own prints.
 const jobOwners = new Map();
 function rememberJobOwner(jobId, username) {
@@ -1264,7 +1396,7 @@ app.get('/sw.js', (_req,res) => {
   res.send(`
 // Only static assets are cached; pages and API calls always go to the network
 // (a page cache could show one user's screen to another on a shared device).
-const CACHE='printdash-v3', SHARE='printdash-share';
+const CACHE='printdash-v4', SHARE='printdash-share';
 self.addEventListener('install',()=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE&&k!==SHARE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
@@ -1273,10 +1405,14 @@ self.addEventListener('fetch',e=>{
   if(e.request.method==='POST'&&u.pathname==='/share'){
     e.respondWith((async()=>{
       try{
-        const f=(await e.request.formData()).get('file');
-        if(f&&f.size){
+        const files=(await e.request.formData()).getAll('file').filter(f=>f&&f.size).slice(0,20);
+        if(files.length){
           const c=await caches.open(SHARE);
-          await c.put('/shared-file',new Response(f,{headers:{'Content-Type':f.type||'application/octet-stream','X-File-Name':encodeURIComponent(f.name||'Shared file')}}));
+          for(const k of await c.keys())await c.delete(k);
+          for(let i=0;i<files.length;i++){
+            const f=files[i];
+            await c.put('/shared-file-'+i,new Response(f,{headers:{'Content-Type':f.type||'application/octet-stream','X-File-Name':encodeURIComponent(f.name||'Shared file'),'X-Order':String(i)}}));
+          }
           return Response.redirect('/?shared=1',303);
         }
       }catch(err){}

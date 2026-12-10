@@ -43,9 +43,11 @@ Data lands in `/DATA/AppData/printdash/` and scans in `/DATA/Documents/Scans`.
 Turn on **Simple mode** for a user (Users → edit → *Simple mode*) and they get a focused print screen instead of the full dashboard:
 
 1. A plain-language printer status: *"The printer is ready"*, *"The printer is out of paper — put more paper in the tray"*, *"The printer seems to be turned off"*.
-2. A **Choose what to print** button (opens Photos / Files on a phone).
+2. A **Choose what to print** button (opens Photos / Files on a phone). Pick several photos or files at once; each can be removed before printing.
 3. A preview, then copies, pages (all or a range like `1-3, 5`), one or both sides, and color or black & white. Sides and color are remembered for next time.
 4. *"Printing… your pages are coming out"* → *"All done!"*, with a **Stop printing** button in case of a mistake.
+
+If the printer has a scanner, there's also **Scan a document**: choose color or black & white, scan, check the page, add more pages, then **Done** saves them as one PDF. From there they can **Save or send it** (the phone's share sheet: Files, Mail, Messages…) or **Print a copy**.
 
 On a phone, the page offers a one-time tip for adding it to the home screen. On Android, once it's added, **Share → PrintDash** from any app (Gmail, Photos, Files) opens the file straight on the print screen.
 
@@ -54,6 +56,8 @@ No printer setup, queues or user management. Optional per-user settings: a displ
 **No passwords:** on the Users page, click **Sign-in link** to get a link and QR code. Scan it with their phone (or open it on their computer) and they stay signed in for a year. Add it to the home screen and it works like an app. Making a new link turns the old one off; devices already signed in stay signed in.
 
 Admins can see exactly what a simple-mode user sees at `/simple`.
+
+**Scans are private.** Each user sees, downloads and deletes only their own scans. Admins see all of them on the Scans page, with who made each one. Files that land in the scan folder some other way (for example the printer's own scan-to-folder) are visible to admins only.
 
 ---
 

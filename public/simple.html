@@ -29,6 +29,7 @@ h1 { font-size: 2rem; line-height: 1.15; margin: 0 0 6px; letter-spacing: -.02em
 h2 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 14px; letter-spacing: -.01em; }
 p { margin: 0; }
 .lead { font-size: 1.1rem; color: var(--text-2); }
+[hidden] { display: none !important; }
 svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
 .screen { display: none; flex-direction: column; gap: 22px; flex: 1; animation: in .25s ease-out; }
 .screen.on { display: flex; }
@@ -103,6 +104,21 @@ svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2
   .copies-box .step { width: 58px; height: 58px; }
 }
 
+/* Several files */
+.thumbs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.tile { position: relative; aspect-ratio: 1; border-radius: 16px; background: var(--blue-soft) center/cover no-repeat; border: 2px solid var(--line); display: grid; place-items: center; color: var(--blue); font-size: 40px; overflow: hidden; }
+.tile .nm { position: absolute; left: 0; right: 0; bottom: 0; padding: 4px 8px; font-size: .72rem; font-weight: 600; color: var(--text); background: rgba(255,255,255,.92); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile .x { position: absolute; top: 6px; right: 6px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(20,20,20,.65); color: #fff; display: grid; place-items: center; font-size: 20px; cursor: pointer; }
+.tile.add { background: var(--card); border-style: dashed; color: var(--text-2); font: 700 .95rem var(--font); cursor: pointer; display: flex; flex-direction: column; gap: 4px; justify-content: center; }
+.tile.add svg { font-size: 30px; }
+
+/* Scanning */
+.ring.blue { background: var(--blue-soft); color: var(--blue); }
+.ring.pulse { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { transform: scale(.92); opacity: .7; } }
+.scan-img { width: 100%; max-height: 52vh; object-fit: contain; background: #fff; border-radius: 18px; border: 2px solid var(--line); }
+.scan-note { font-size: 1.05rem; color: var(--text-2); }
+
 /* Add-to-home-screen tip */
 .install { display: flex; gap: 14px; align-items: flex-start; padding: 16px 18px; border-radius: 18px; background: #fff; border: 2px solid var(--line); }
 .install[hidden] { display: none; }
@@ -172,7 +188,7 @@ svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2
   <section class="screen" id="s-home" aria-labelledby="hello">
     <div>
       <h1 id="hello">Hello!</h1>
-      <p class="lead">What would you like to print?</p>
+      <p class="lead" id="lead">What would you like to print?</p>
     </div>
     <div class="status loading" id="status" role="status" aria-live="polite">
       <div class="dot"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg></div>
@@ -181,6 +197,10 @@ svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2
     <button class="big" id="pick-btn" type="button">
       <svg viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
       Choose what to print
+    </button>
+    <button class="big blue" id="scan-btn" type="button" hidden>
+      <svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>
+      Scan a document
     </button>
     <div class="install" id="install" hidden>
       <img src="/assets/icon-192.png" alt=""/>
@@ -193,16 +213,17 @@ svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2
         </div>
       </div>
     </div>
-    <input type="file" id="file" hidden accept="application/pdf,.pdf,image/jpeg,image/png,image/gif,.jpg,.jpeg,.png,.gif,.txt,text/plain,.doc,.docx,.odt,.rtf,.xls,.xlsx,.ods,.ppt,.pptx,.odp"/>
+    <input type="file" id="file" hidden multiple accept="application/pdf,.pdf,image/jpeg,image/png,image/gif,.jpg,.jpeg,.png,.gif,.txt,text/plain,.doc,.docx,.odt,.rtf,.xls,.xlsx,.ods,.ppt,.pptx,.odp"/>
   </section>
 
   <!-- 2. Confirm -->
   <section class="screen" id="s-confirm" aria-labelledby="ready">
     <h2 id="ready">Ready to print</h2>
-    <div class="file">
+    <div class="file" id="one-file">
       <div class="thumb" id="thumb"></div>
       <div style="min-width:0"><div class="fname" id="fname"></div><div class="fsub" id="fsub"></div></div>
     </div>
+    <div class="thumbs" id="thumbs" hidden></div>
     <div class="box" id="printer-box" style="display:none">
       <div class="box-label">Printer</div>
       <div class="picks" id="picks" role="radiogroup"></div>
@@ -295,6 +316,70 @@ svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2
     <button class="plain" id="home-btn" type="button">Start over</button>
   </section>
 
+  <!-- 7. Scan: get ready -->
+  <section class="screen" id="s-scan" aria-labelledby="scan-title">
+    <h2 id="scan-title">Scan a document</h2>
+    <p class="scan-note" id="scan-tip">Put the page face down on the scanner glass and close the lid.</p>
+    <div class="box">
+      <div class="box-label" id="scolor-label">Color</div>
+      <div class="choices" role="group" aria-labelledby="scolor-label" data-opt="scan">
+        <button class="choice" type="button" data-val="color">Color</button>
+        <button class="choice" type="button" data-val="gray">Black &amp; white</button>
+      </div>
+    </div>
+    <button class="big blue" id="scan-go" type="button">
+      <svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>
+      Scan
+    </button>
+    <button class="plain" id="scan-back" type="button">Cancel</button>
+  </section>
+
+  <!-- 8. Scanning -->
+  <section class="screen" id="s-scanning" aria-live="polite">
+    <div class="center">
+      <div class="ring blue pulse" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg></div>
+      <h1 id="scanning-title">Scanning…</h1>
+      <p class="msg">Keep the lid closed. This takes about half a minute.</p>
+    </div>
+  </section>
+
+  <!-- 9. Scan: check the page -->
+  <section class="screen" id="s-scan-review" aria-labelledby="review-title">
+    <h2 id="review-title">Page 1 scanned</h2>
+    <img class="scan-img" id="scan-img" alt="The page you just scanned"/>
+    <button class="big" id="scan-done" type="button">
+      <svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>
+      <span id="scan-done-label">Done, save it</span>
+    </button>
+    <button class="plain" id="scan-more" type="button">
+      <svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+      Scan another page
+    </button>
+    <button class="plain" id="scan-redo" type="button">
+      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+      Redo this page
+    </button>
+    <button class="plain danger" id="scan-discard" type="button">Throw this scan away</button>
+  </section>
+
+  <!-- 10. Scan saved -->
+  <section class="screen" id="s-scan-done" aria-live="polite">
+    <div class="center">
+      <div class="ring go"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></div>
+      <h1>Scan saved</h1>
+      <p class="msg" id="scan-saved-msg">Your pages are saved as a PDF.</p>
+    </div>
+    <button class="big blue" id="scan-save" type="button">
+      <svg viewBox="0 0 24 24"><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/></svg>
+      Save or send it
+    </button>
+    <button class="plain" id="scan-print" type="button">
+      <svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg>
+      Print a copy
+    </button>
+    <button class="plain" id="scan-home" type="button">Done</button>
+  </section>
+
   <!-- 6. Sign out (behind a confirmation, so a stray tap can't sign anyone out) -->
   <section class="screen" id="s-signout" aria-labelledby="so-title">
     <div class="center">
@@ -325,8 +410,10 @@ const ICON = {
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 
 const saved = (() => { try { return JSON.parse(localStorage.getItem('pd-simple-opts') || '{}'); } catch { return {}; } })();
-const st = { me: null, info: null, file: null, copies: 1, printer: '', jobId: null, poll: null, idle: null, objUrl: null,
-  opts: { pages: 'all', duplex: saved.duplex === 'long' ? 'long' : 'none', color: saved.color === 'mono' ? 'mono' : '' } };
+const st = { me: null, info: null, files: [], copies: 1, printer: '', jobIds: [], poll: null, idle: null, objUrls: [], adding: false,
+  ctx: 'print', scanner: null, scan: { pages: 0, last: null, result: null, blob: null },
+  opts: { pages: 'all', duplex: saved.duplex === 'long' ? 'long' : 'none', color: saved.color === 'mono' ? 'mono' : '', scan: saved.scan === 'gray' ? 'gray' : 'color' } };
+const MAX_FILES = 20;
 
 function show(id) {
   document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id));
@@ -336,11 +423,12 @@ function show(id) {
   $('footer').hidden = id !== 's-home';
   clearTimeout(st.idle);
   // Return to the start screen on its own after a while, so the next visit starts fresh.
-  if (id === 's-done' || id === 's-error' || id === 's-signout') st.idle = setTimeout(goHome, 3 * 60 * 1000);
+  if (id === 's-done' || id === 's-error' || id === 's-signout' || id === 's-scan-done') st.idle = setTimeout(goHome, 3 * 60 * 1000);
 }
 
 async function api(method, url, body) {
-  const r = await fetch(url, { method, body });
+  const json = body && !(body instanceof FormData);
+  const r = await fetch(url, { method, body: json ? JSON.stringify(body) : body, headers: json ? { 'Content-Type': 'application/json' } : undefined });
   if (r.status === 401) { location.href = '/login'; throw new Error('signed out'); }
   let d = {}; try { d = await r.json(); } catch {}
   if (!r.ok || d.ok === false) throw new Error(d.error || ('Error ' + r.status));
@@ -388,26 +476,58 @@ async function loadStatus() {
 }
 
 // ── Choose file ──────────────────────────────────────────────────────────────
-$('pick-btn').addEventListener('click', () => { $('file').value = ''; $('file').click(); });
-$('other-btn').addEventListener('click', () => { $('file').value = ''; $('file').click(); });
-$('file').addEventListener('change', () => { const f = $('file').files[0]; if (f) chooseFile(f); });
+const openPicker = adding => { st.adding = adding; $('file').value = ''; $('file').click(); };
+$('pick-btn').addEventListener('click', () => openPicker(false));
+$('other-btn').addEventListener('click', () => openPicker(false));
+$('file').addEventListener('change', () => {
+  const list = [...$('file').files];
+  if (!list.length) return;
+  if (st.adding && st.files.length) { st.files = st.files.concat(list).slice(0, MAX_FILES); renderFiles(); }
+  else chooseFiles(list);
+});
 
-function chooseFile(f) {
-  st.file = f; st.copies = 1;
-  if (st.objUrl) URL.revokeObjectURL(st.objUrl);
-  const isImg = /^image\//.test(f.type);
-  const thumb = $('thumb');
-  if (isImg) { st.objUrl = URL.createObjectURL(f); thumb.className = 'thumb'; thumb.style.backgroundImage = 'url("' + st.objUrl + '")'; thumb.innerHTML = ''; }
-  else { st.objUrl = null; thumb.className = 'thumb doc'; thumb.style.backgroundImage = ''; thumb.innerHTML = ICON.doc; }
-  $('fname').textContent = isImg && /^image\.\w+$|^IMG_/i.test(f.name) ? 'Your photo' : f.name;
-  $('fsub').textContent = isImg ? 'Photo' : (/\.pdf$/i.test(f.name) ? 'Document (PDF)' : 'Document');
-  st.opts.pages = 'all'; $('pages').value = '';
-  $('pages-box').style.display = isImg ? 'none' : '';
+const isImage = f => /^image\//.test(f.type);
+function chooseFiles(list) {
+  st.files = list.slice(0, MAX_FILES); st.copies = 1; st.ctx = 'print';
+  st.opts.pages = 'all'; $('pages').value = ''; pagesProblem('');
+  renderFiles();
   renderCopies();
   renderPicks();
   renderOpts();
   show('s-confirm');
 }
+const chooseFile = f => chooseFiles([f]);
+
+function renderFiles() {
+  st.objUrls.forEach(u => URL.revokeObjectURL(u));
+  st.objUrls = st.files.map(f => isImage(f) ? URL.createObjectURL(f) : '');
+  const n = st.files.length, one = n === 1;
+  $('one-file').hidden = !one;
+  $('thumbs').hidden = one;
+  if (one) {
+    const f = st.files[0], thumb = $('thumb');
+    if (isImage(f)) { thumb.className = 'thumb'; thumb.style.backgroundImage = 'url("' + st.objUrls[0] + '")'; thumb.innerHTML = ''; }
+    else { thumb.className = 'thumb doc'; thumb.style.backgroundImage = ''; thumb.innerHTML = ICON.doc; }
+    $('fname').textContent = isImage(f) && /^image\.\w+$|^IMG_/i.test(f.name) ? 'Your photo' : f.name;
+    $('fsub').textContent = isImage(f) ? 'Photo' : (/\.pdf$/i.test(f.name) ? 'Document (PDF)' : 'Document');
+    $('ready').textContent = 'Ready to print';
+  } else {
+    $('thumbs').innerHTML = st.files.map((f, i) => `<div class="tile" ${st.objUrls[i] ? `style="background-image:url('${st.objUrls[i]}')"` : ''}>
+        ${st.objUrls[i] ? '' : ICON.doc}<span class="nm">${esc(isImage(f) ? 'Photo ' + (i + 1) : f.name)}</span>
+        <button class="x" type="button" data-i="${i}" aria-label="Remove ${esc(isImage(f) ? 'photo ' + (i + 1) : f.name)}"><svg viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>`).join('')
+      + (n < MAX_FILES ? '<button class="tile add" type="button" id="add-more"><svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Add more</button>' : '');
+    $('ready').textContent = st.files.every(isImage) ? n + ' photos ready to print' : n + ' files ready to print';
+  }
+  // Page numbers only make sense for a single document.
+  $('pages-box').style.display = one && !isImage(st.files[0]) ? '' : 'none';
+}
+$('thumbs').addEventListener('click', e => {
+  if (e.target.closest('#add-more')) return openPicker(true);
+  const x = e.target.closest('.x'); if (!x) return;
+  st.files.splice(Number(x.dataset.i), 1);
+  if (!st.files.length) return goHome();
+  renderFiles();
+});
 
 function renderCopies() {
   $('count').textContent = st.copies;
@@ -429,7 +549,7 @@ document.querySelectorAll('[data-opt]').forEach(g => g.addEventListener('click',
   st.opts[g.dataset.opt] = b.dataset.val;
   renderOpts();
   if (g.dataset.opt === 'pages' && b.dataset.val === 'some') $('pages').focus();
-  else localStorage.setItem('pd-simple-opts', JSON.stringify({ duplex: st.opts.duplex, color: st.opts.color }));
+  else localStorage.setItem('pd-simple-opts', JSON.stringify({ duplex: st.opts.duplex, color: st.opts.color, scan: st.opts.scan }));
 }));
 // Same rule as the server: "1-3, 5" style, page numbers from 1, ranges low to high.
 function checkPages(v) {
@@ -459,7 +579,7 @@ $('picks').addEventListener('click', e => {
 
 // ── Print ────────────────────────────────────────────────────────────────────
 $('print-btn').addEventListener('click', sendPrint);
-$('retry-btn').addEventListener('click', () => st.file ? show('s-confirm') : goHome());
+$('retry-btn').addEventListener('click', () => st.ctx === 'scan' ? showScanSetup() : st.files.length ? show('s-confirm') : goHome());
 $('home-btn').addEventListener('click', goHome);
 $('signout-btn').addEventListener('click', () => show('s-signout'));
 $('stay-btn').addEventListener('click', goHome);
@@ -471,7 +591,8 @@ $('again-btn').addEventListener('click', goHome);
 $('stop-btn').addEventListener('click', stopPrint);
 
 async function sendPrint() {
-  if (!st.file) return goHome();
+  if (!st.files.length) return goHome();
+  st.ctx = 'print';
   if (!st.printer) { $('printer-box').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('printer-box').style.borderColor = 'var(--bad)'; return; }
   let pages = '';
   if (st.opts.pages === 'some' && $('pages-box').style.display !== 'none') {
@@ -479,48 +600,70 @@ async function sendPrint() {
     if (!$('pages').value.trim()) { pagesProblem('Type the pages you want, like 1-3, 5'); $('pages').focus(); return; }
     if (pages === null) { pagesProblem("That doesn't look right. Try something like 1-3, 5"); $('pages').focus(); return; }
   }
-  $('work-title').textContent = 'Sending to the printer…';
+  const n = st.files.length;
   $('work-msg').textContent = 'Please wait a moment.';
   $('stop-btn').style.display = 'none';
   show('s-working');
-  const fd = new FormData();
-  fd.append('file', st.file);
-  fd.append('printer', st.printer);
-  fd.append('copies', String(st.copies));
-  fd.append('duplex', st.opts.duplex);
-  fd.append('color', st.opts.color);
-  if (pages) fd.append('pages', pages);
-  try {
-    const d = await api('POST', '/api/print', fd);
-    st.jobId = d.jobId;
-    if (d.jobId) trackJob(); else finish();
-  } catch (e) { fail(e.message); }
+  st.jobIds = [];
+  for (let i = 0; i < n; i++) {
+    $('work-title').textContent = n > 1 ? 'Sending ' + (i + 1) + ' of ' + n + '…' : 'Sending to the printer…';
+    const fd = new FormData();
+    fd.append('file', st.files[i]);
+    fd.append('printer', st.printer);
+    fd.append('copies', String(st.copies));
+    fd.append('duplex', st.opts.duplex);
+    fd.append('color', st.opts.color);
+    if (pages) fd.append('pages', pages);
+    try {
+      const d = await api('POST', '/api/print', fd);
+      if (d.jobId) st.jobIds.push(d.jobId);
+    } catch (e) {
+      return fail(e.message, i ? 'The first ' + i + ' of ' + n + ' were sent and will still print.' : '');
+    }
+  }
+  if (st.jobIds.length) trackJobs(); else finish();
 }
 
-function trackJob() {
+// Follows every job until all have finished; shows how many are done when there are several.
+function trackJobs() {
   clearInterval(st.poll);
-  let ticks = 0, sawPrinting = false;
+  let ticks = 0;
+  const done = new Set(), total = st.jobIds.length;
+  st.doneJobs = done;
   $('stop-btn').style.display = '';
   const tick = async () => {
     ticks++;
-    try {
-      const d = await api('GET', '/api/cups/jobs/' + encodeURIComponent(st.jobId) + '/status');
-      if (d.status === 'printing') { sawPrinting = true; $('work-title').textContent = 'Printing…'; $('work-msg').textContent = 'Your pages are coming out of the printer.'; }
-      else if (d.status === 'queued') {
-        const p = current();
-        $('work-title').textContent = 'Waiting for the printer…';
-        $('work-msg').textContent = p && p.level === 'bad' ? p.title + '. ' + (p.hint || '') : 'It will start in a moment.';
-      } else { clearInterval(st.poll); return finish(); }
-    } catch {}
-    // Don't keep someone staring at a spinner forever: after ~2 minutes, call it sent.
-    if (ticks >= 48) { clearInterval(st.poll); finish(true); }
+    let printing = false;
+    for (const id of st.jobIds) {
+      if (done.has(id)) continue;
+      try {
+        const d = await api('GET', '/api/cups/jobs/' + encodeURIComponent(id) + '/status');
+        if (d.status === 'printing') printing = true;
+        else if (d.status !== 'queued') done.add(id);
+      } catch {}
+    }
+    if (done.size === total) { clearInterval(st.poll); return finish(); }
+    if (printing || done.size) {
+      $('work-title').textContent = 'Printing…';
+      $('work-msg').textContent = total > 1 ? done.size + ' of ' + total + ' finished.' : 'Your pages are coming out of the printer.';
+    } else {
+      const p = current();
+      $('work-title').textContent = 'Waiting for the printer…';
+      $('work-msg').textContent = p && p.level === 'bad' ? p.title + '. ' + (p.hint || '') : 'It will start in a moment.';
+    }
+    // Don't keep someone staring at a spinner forever: after a few minutes, call it sent.
+    if (ticks >= 48 + total * 12) { clearInterval(st.poll); finish(true); }
   };
   tick(); st.poll = setInterval(tick, 2500);
 }
 
 async function stopPrint() {
   clearInterval(st.poll);
-  try { if (st.jobId) await api('POST', '/api/cups/jobs/' + encodeURIComponent(st.jobId) + '/cancel'); } catch {}
+  const done = st.doneJobs || new Set();
+  for (const id of st.jobIds) {
+    if (done.has(id)) continue;
+    try { await api('POST', '/api/cups/jobs/' + encodeURIComponent(id) + '/cancel'); } catch {}
+  }
   $('done-title').textContent = 'Printing stopped';
   $('done-msg').textContent = 'Nothing more will come out.';
   document.querySelector('#s-done .ring').innerHTML = ICON.ok;
@@ -529,14 +672,28 @@ async function stopPrint() {
 
 function finish(slow) {
   $('done-title').textContent = slow ? 'Sent to the printer' : 'All done!';
-  $('done-msg').textContent = slow ? 'It is taking a while. Your pages will come out soon.' : (st.copies > 1 ? 'Your ' + st.copies + ' copies are in the printer.' : 'Your printout is ready.');
+  const n = st.files.length;
+  $('done-msg').textContent = slow ? 'It is taking a while. Your pages will come out soon.'
+    : n > 1 ? (n === 2 ? 'Both are' : 'All ' + n + ' are') + ' in the printer' + (st.copies > 1 ? ', ' + st.copies + ' copies of each.' : '.')
+    : (st.copies > 1 ? 'Your ' + st.copies + ' copies are in the printer.' : 'Your printout is ready.');
   show('s-done');
   loadStatus();
 }
 
-function fail(raw) {
+function fail(raw, note) {
   const r = String(raw || '');
   let msg = 'Something went wrong while printing.';
+  if (st.ctx === 'scan') {
+    msg = 'Something went wrong while scanning.';
+    if (/No scanner found/i.test(r)) msg = "The scanner couldn't be found. Check that the printer is turned on.";
+    else if (/already running/i.test(r)) msg = 'Another scan is still running. Wait a moment, then try again.';
+    else if (/most pages|Nothing has been scanned/i.test(r)) msg = r;
+    else if (/Failed to fetch|NetworkError|network/i.test(r)) msg = "Couldn't reach the scanner. Check that this device is on the internet.";
+    else if (/jam/i.test(r)) msg = 'Paper is stuck in the scanner. Clear it and try again.';
+    $('err-msg').textContent = msg;
+    $('err-detail').textContent = r && r !== msg ? 'Details: ' + r : '';
+    return show('s-error');
+  }
   if (/LibreOffice|Word, Excel/i.test(r)) msg = "This kind of file can't be printed here. Try saving it as a PDF first.";
   else if (/convert/i.test(r)) msg = "This document couldn't be opened for printing. Try saving it as a PDF.";
   else if (/Pages should look like/i.test(r)) msg = 'The page numbers need to look like 1-3, 5.';
@@ -544,18 +701,95 @@ function fail(raw) {
   else if (/not permitted|Forbidden|403/i.test(r)) msg = "You aren't allowed to use that printer.";
   else if (/Failed to fetch|NetworkError|network/i.test(r)) msg = "Couldn't reach the printer. Check that this device is on the home Wi-Fi.";
   else if (/does not exist|not exist|Unknown|unable/i.test(r)) msg = "The printer couldn't be found. It may be turned off.";
-  $('err-msg').textContent = msg;
+  $('err-msg').textContent = note ? msg + ' ' + note : msg;
   $('err-detail').textContent = r && r !== msg ? 'Details: ' + r : '';
   show('s-error');
 }
 
 function goHome() {
   clearInterval(st.poll);
-  st.file = null; st.jobId = null; st.copies = 1;
-  if (st.objUrl) { URL.revokeObjectURL(st.objUrl); st.objUrl = null; }
+  st.files = []; st.jobIds = []; st.copies = 1; st.ctx = 'print';
+  st.objUrls.forEach(u => URL.revokeObjectURL(u)); st.objUrls = [];
+  // Leaving an unfinished scan throws its pages away.
+  if (st.scan.pages) { api('DELETE', '/api/simple/scan').catch(() => {}); st.scan.pages = 0; st.scan.last = null; }
   show('s-home');
   loadStatus();
+  loadScanner();
 }
+
+// ── Scan ─────────────────────────────────────────────────────────────────────
+async function loadScanner() {
+  try {
+    const d = await api('GET', '/api/simple/scanner');
+    st.scanner = d.scanner;
+    $('scan-btn').hidden = !st.scanner;
+    $('lead').textContent = st.scanner ? 'What would you like to do?' : 'What would you like to print?';
+    return d;
+  } catch { return null; }
+}
+function showScanSetup() {
+  st.ctx = 'scan';
+  const next = st.scan.pages + 1;
+  $('scan-title').textContent = next > 1 ? 'Scan page ' + next : 'Scan a document';
+  $('scan-tip').textContent = next > 1 ? 'Put the next page face down on the glass and close the lid.' : 'Put the page face down on the scanner glass and close the lid.';
+  $('scan-back').textContent = next > 1 ? 'Back' : 'Cancel';
+  renderOpts();
+  show('s-scan');
+}
+function showReview() {
+  const n = st.scan.pages;
+  $('review-title').textContent = 'Page ' + n + ' scanned';
+  $('scan-img').src = '/api/simple/scan/page/' + encodeURIComponent(st.scan.last) + '?t=' + Date.now();
+  $('scan-done-label').textContent = n > 1 ? 'Done, save all ' + n + ' pages' : 'Done, save it';
+  show('s-scan-review');
+}
+async function scanPage() {
+  st.ctx = 'scan';
+  $('scanning-title').textContent = st.scan.pages ? 'Scanning page ' + (st.scan.pages + 1) + '…' : 'Scanning…';
+  show('s-scanning');
+  try {
+    const d = await api('POST', '/api/simple/scan/page', { color: st.opts.scan });
+    st.scan.pages = d.pages; st.scan.last = d.id;
+    showReview();
+  } catch (e) { fail(e.message); }
+}
+$('scan-btn').addEventListener('click', showScanSetup);
+$('scan-go').addEventListener('click', scanPage);
+$('scan-back').addEventListener('click', () => st.scan.pages ? showReview() : goHome());
+$('scan-more').addEventListener('click', showScanSetup);
+$('scan-redo').addEventListener('click', async () => {
+  try { const d = await api('DELETE', '/api/simple/scan/page/' + encodeURIComponent(st.scan.last)); st.scan.pages = d.pages; } catch {}
+  scanPage();
+});
+$('scan-discard').addEventListener('click', goHome);
+$('scan-done').addEventListener('click', async () => {
+  $('scanning-title').textContent = 'Saving…';
+  show('s-scanning');
+  try {
+    const d = await api('POST', '/api/simple/scan/finish');
+    st.scan = { pages: 0, last: null, result: d, blob: null };
+    $('scan-saved-msg').textContent = d.pages > 1 ? (d.pages === 2 ? 'Both pages' : 'All ' + d.pages + ' pages') + ' are saved together as one PDF.' : 'Your page is saved as a PDF.';
+    // Fetch it now so "Save or send it" can open the share sheet straight from the tap.
+    const r = await fetch('/api/scans/download/' + encodeURIComponent(d.name));
+    if (r.ok) st.scan.blob = await r.blob();
+    show('s-scan-done');
+  } catch (e) { fail(e.message); }
+});
+const scanFile = () => new File([st.scan.blob], 'Scan ' + new Date().toLocaleDateString().replace(/\//g, '-') + '.pdf', { type: 'application/pdf' });
+$('scan-save').addEventListener('click', async () => {
+  if (!st.scan.blob) return;
+  const f = scanFile();
+  if (navigator.canShare && navigator.canShare({ files: [f] })) {
+    try { await navigator.share({ files: [f] }); } catch {}
+    return;
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(f); a.download = f.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+});
+$('scan-print').addEventListener('click', () => { if (st.scan.blob) chooseFiles([scanFile()]); });
+$('scan-home').addEventListener('click', goHome);
 
 // ── Start ────────────────────────────────────────────────────────────────────
 // A file shared from another app (Android "Share → Print") waits in the service worker's cache.
@@ -564,12 +798,14 @@ async function openSharedFile() {
   history.replaceState(null, '', '/');
   try {
     const c = await caches.open('printdash-share');
-    const r = await c.match('/shared-file');
-    if (!r) return;
-    const blob = await r.blob();
-    const name = decodeURIComponent(r.headers.get('X-File-Name') || 'Shared file');
-    await c.delete('/shared-file');
-    chooseFile(new File([blob], name, { type: blob.type }));
+    const files = [];
+    for (const req of await c.keys()) {
+      const r = await c.match(req);
+      const blob = await r.blob();
+      files.push({ order: Number(r.headers.get('X-Order') || 0), file: new File([blob], decodeURIComponent(r.headers.get('X-File-Name') || 'Shared file'), { type: blob.type }) });
+      await c.delete(req);
+    }
+    if (files.length) chooseFiles(files.sort((a, b) => a.order - b.order).map(x => x.file));
   } catch {}
 }
 
@@ -608,6 +844,9 @@ $('install-yes').addEventListener('click', async () => {
     if (!st.me.simpleMode) { $('preview-bar').style.display = 'flex'; }
   } catch {}
   await loadStatus();
+  const sc = await loadScanner();
+  // Pick up a scan that was interrupted (phones sometimes reload a page after switching apps).
+  if (sc && sc.pages && sc.last) { st.ctx = 'scan'; st.scan.pages = sc.pages; st.scan.last = sc.last; showReview(); }
   await openSharedFile();
   setupInstallTip();
   setInterval(() => { if (document.querySelector('#s-home.on')) loadStatus(); }, 20000);
