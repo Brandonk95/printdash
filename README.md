@@ -38,6 +38,10 @@ Data lands in `/DATA/AppData/printdash/` and scans in `/DATA/Documents/Scans`.
 
 ---
 
+## Demo mode
+
+No printer yet, or want to show someone how it works first? Turn on **Settings → Demo mode** (or tap **Try demo mode** on the empty Overview). It adds two pretend printers, an office laser and a photo inkjet that's low on yellow ink, plus a pretend scanner. Everything works with them: supplies and alerts, the print queue (pause, resume, cancel), printing from the dashboard and from simple mode, and scanning, which returns a sample page. Nothing is actually printed. Your real printers keep working alongside the demo ones, and turning demo mode off removes them.
+
 ## Simple mode
 
 Turn on **Simple mode** for a user (Users → edit → *Simple mode*) and they get a focused print screen instead of the full dashboard:
@@ -216,6 +220,7 @@ systemctl restart smbd
 | `DATA_DIR` | `.` (Docker: `/data`) | Folder for users, printers, settings, sessions and alert state |
 | `ADMIN_PASSWORD` | `admin123` | Password for the first admin account (first start only) |
 | `PUBLIC_URL` | — | Address used in sign-in links, e.g. `http://192.168.1.10:3003` (otherwise taken from the browser's address) |
+| `DEMO_MODE` | `false` | `true` keeps demo mode on (pretend printers and scanner). It can also be switched in Settings |
 | `CUPS_SERVER` | — | Use an external CUPS server instead of the bundled one (Docker) |
 | `SCAN_DIR` | `/opt/scans` (Docker: `/scans`) | Where scans are saved |
 | `UPLOAD_DIR` | system temp folder | Temporary upload folder |

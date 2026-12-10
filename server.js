@@ -93,7 +93,7 @@ function createSession(user, res) {
 function allowedPrinterObjs(user) {
   if (!user || user.role === 'admin') return null;
   if (!Array.isArray(user.printerAccess) || user.printerAccess.length === 0) return null;
-  return PRINTERS.filter(p => user.printerAccess.includes(p.id));
+  return allPrinters().filter(p => user.printerAccess.includes(p.id));
 }
 function isPrinterNameAllowed(user, name) {
   const allowed = allowedPrinterObjs(user);
@@ -198,7 +198,7 @@ app.post('/api/logout', (req,res) => {
   res.setHeader('Set-Cookie', 'session=; HttpOnly; Path=/; Max-Age=0');
   res.json({ok:true});
 });
-app.get('/api/me', (req,res) => res.json(publicUser(req.user)));
+app.get('/api/me', (req,res) => res.json({ ...publicUser(req.user), demoMode: demoOn() }));
 
 // ── Users API (admin) ─────────────────────────────────────────────────────────
 const USERNAME_RE = /^[a-zA-Z0-9._-]{1,32}$/;
@@ -311,6 +311,75 @@ function loadSettings() {
 }
 function saveSettings() { try { writeJson(SETTINGS_FILE, SETTINGS); } catch {} }
 let SETTINGS = loadSettings();
+
+// ── Demo mode ─────────────────────────────────────────────────────────────────
+// Two pretend printers and a pretend scanner so everything can be tried without real
+// hardware. They behave like real ones (jobs queue, print and finish; pausing works;
+// scans produce a sample page) but nothing is sent anywhere. Turn on in Settings,
+// or with DEMO_MODE=true.
+const DEMO_DIR = path.join(__dirname, 'demo');
+const demoOn = () => !!SETTINGS.demoMode || process.env.DEMO_MODE === 'true';
+const DEMO_PRINTERS = [
+  { id:'demo-laser',  name:'Demo-Office-Laser', ip:'192.0.2.10', brand:'hp',    location:'Demo', community:'public', demo:true },
+  { id:'demo-inkjet', name:'Demo-Photo-Inkjet', ip:'192.0.2.11', brand:'epson', location:'Demo', community:'public', demo:true },
+];
+const DEMO_SCANNER = { id:'demo:192.0.2.10', label:'Demo scanner' };
+const allPrinters = () => demoOn() ? PRINTERS.concat(DEMO_PRINTERS) : PRINTERS;
+const isDemoName = n => demoOn() && DEMO_PRINTERS.some(p => p.name.toLowerCase() === String(n||'').toLowerCase());
+const demo = { jobs: [], next: 1, paused: new Set(), defaultName: null, started: Date.now(),
+  pages: { 'demo-laser': 18342, 'demo-inkjet': 2391 } };
+function resetDemo() { demo.jobs = []; demo.paused.clear(); demo.defaultName = null; }
+// Moves each demo printer's jobs along: waiting → printing → finished, one at a time.
+function demoTick() {
+  const now = Date.now();
+  for (const p of DEMO_PRINTERS) {
+    if (demo.paused.has(p.name)) continue;
+    for (;;) {
+      const cur = demo.jobs.find(j => j.printer === p.name && (j.state === 'queued' || j.state === 'printing'));
+      if (!cur) break;
+      if (cur.state === 'queued') { if (now < cur.readyAt) break; cur.state = 'printing'; cur.doneAt = Math.max(now, cur.readyAt) + cur.duration; }
+      if (cur.state === 'printing') { if (now < cur.doneAt) break; cur.state = 'completed'; demo.pages[p.id] += cur.sheets; }
+    }
+  }
+  if (demo.jobs.length > 200) demo.jobs.splice(0, demo.jobs.length - 200);
+}
+function demoPrint(printerName, copies, filePath) {
+  const p = DEMO_PRINTERS.find(x => x.name.toLowerCase() === printerName.toLowerCase());
+  let size = 0; try { size = fs.statSync(filePath).size; } catch {}
+  const num = demo.next++, id = p.name + '-' + num, now = Date.now();
+  demo.jobs.push({ id, num, printer: p.name, user: 'demo', size, at: now, state: 'queued',
+    readyAt: now + 1500, duration: 2500 + 1500 * copies, sheets: copies });
+  return { jobId: id, message: 'request id is ' + id + ' (demo, nothing was printed)' };
+}
+const demoJobLine = j => ({ id: j.id, printer: j.printer, jobNum: String(j.num), user: j.user, sizeBytes: j.size,
+  submitted: new Date(j.at).toString(), raw: '', demo: true, demoStatus: j.state });
+// Printer status in the same shape getPrinterData() returns for a real printer.
+function demoData(p) {
+  demoTick();
+  const busy = demo.jobs.some(j => j.printer === p.name && j.state === 'printing');
+  const laser = p.id === 'demo-laser';
+  const pages = demo.pages[p.id];
+  const hist = []; for (let h = 47; h >= 0; h--) hist.push({ time: new Date(Date.now() - h*3600e3).toISOString(), pages: pages - Math.round(h * (laser ? 6 : 2)) });
+  return { ...p, online: true, status: busy ? 'Printing' : 'Idle',
+    model: laser ? 'Office Laser 400 (demo)' : 'Photo Inkjet 7 (demo)', serial: laser ? 'DEMO-LASER-01' : 'DEMO-INK-07',
+    mac: laser ? '02:00:00:00:00:10' : '02:00:00:00:00:11', memKB: laser ? 262144 : 131072,
+    uptime: formatUptime(Math.floor((Date.now() - demo.started) / 1000) + 3*86400), uptimeSec: 3*86400,
+    pages, pageHistory: hist, console_msg: busy ? 'Printing' : 'Ready',
+    toners: laser
+      ? [ { name:'Black Toner', pct:64, color:'#1e293b' }, { name:'Drum Unit', pct:81, color:'#f97316' } ]
+      : [ { name:'Black Ink', pct:72, color:'#1e293b' }, { name:'Cyan Ink', pct:55, color:'#0ea5e9' },
+          { name:'Magenta Ink', pct:38, color:'#d946ef' }, { name:'Yellow Ink', pct:9, color:'#eab308' } ],
+    trays: laser
+      ? [ { name:'Tray 1', capacity:250, level:175, pct:70, unsupported:false, status:'Available' },
+          { name:'Manual feed', capacity:-2, level:-2, pct:null, unsupported:true, status:'Available' } ]
+      : [ { name:'Rear tray', capacity:100, level:40, pct:40, unsupported:false, status:'Available' } ],
+    alerts: laser ? [] : [ { severity:'Warning', desc:'Yellow ink low' } ],
+    lastChecked: new Date().toISOString() };
+}
+// The status cache with the demo printers added fresh on every read, so their state is live.
+const liveCache = () => demoOn() ? { ...cache, data: (cache.data||[]).concat(DEMO_PRINTERS.map(demoData)) } : cache;
+// A sample page for the demo scanner, in color or black and white.
+const demoScanPage = mode => fs.readFileSync(path.join(DEMO_DIR, mode === 'Gray' ? 'scan-page-gray.jpg' : 'scan-page.jpg'));
 
 // ── Telegram ──────────────────────────────────────────────────────────────────
 function sendTelegram(text, tokenOverride, chatIdOverride) {
@@ -731,6 +800,7 @@ function listCupsPrinters() {
         const m=line.match(/^printer\s+(\S+)\s+/);
         if (m) printers.push(m[1]);
       });
+      if (demoOn()) DEMO_PRINTERS.forEach(p => printers.push(p.name));
       resolve(printers);
     });
   });
@@ -770,6 +840,7 @@ function normalizePageRanges(raw) {
 function printFile(filePath, printerName, copies, duplex, colorMode, title, pageRanges) {
   return new Promise((resolve,reject) => {
     const n = Math.min(99, Math.max(1, parseInt(copies,10) || 1));
+    if (isDemoName(printerName)) return resolve(demoPrint(printerName, n, filePath));
     const args=['-d', printerName, '-n', String(n)];
     if (title) args.push('-t', String(title).slice(0,120));
     if (duplex==='long') args.push('-o','sides=two-sided-long-edge');
@@ -808,6 +879,7 @@ function getJobStatus() {
   return new Promise(resolve => {
     exec('lpstat -o 2>/dev/null || echo ""', (err,stdout) => {
       const jobs=(stdout||'').split('\n').map(l=>l.trim()).filter(Boolean).map(parseJobLine);
+      if (demoOn()) { demoTick(); demo.jobs.filter(j => j.state === 'queued' || j.state === 'printing').forEach(j => jobs.push(demoJobLine(j))); }
       resolve(jobs);
     });
   });
@@ -816,6 +888,7 @@ function getCompletedJobs() {
   return new Promise(resolve => {
     exec('lpstat -W completed -o 2>/dev/null || echo ""', (err,stdout) => {
       const jobs=(stdout||'').split('\n').map(l=>l.trim()).filter(Boolean).map(parseJobLine);
+      if (demoOn()) { demoTick(); demo.jobs.filter(j => j.state === 'completed' || j.state === 'cancelled').forEach(j => jobs.push(demoJobLine(j))); }
       resolve(jobs);
     });
   });
@@ -826,6 +899,7 @@ async function annotateJobStatuses(jobs) {
   const printingPrinters = new Set((detail.printers||[]).filter(p=>/printing/i.test(p.state)).map(p=>p.name.toLowerCase()));
   const seenPrinting = new Set();
   return jobs.map(j => {
+    if (j.demo) return { ...j, status: j.demoStatus };
     const key = String(j.printer).toLowerCase();
     let status = 'queued';
     if (printingPrinters.has(key) && !seenPrinting.has(key)) { status='printing'; seenPrinting.add(key); }
@@ -834,16 +908,28 @@ async function annotateJobStatuses(jobs) {
 }
 function cancelJob(jobId) {
   return new Promise((resolve,reject) => {
+    const dj = demo.jobs.find(j => j.id === jobId);
+    if (dj) { if (dj.state === 'queued' || dj.state === 'printing') dj.state = 'cancelled'; return resolve(true); }
     execFile('cancel', [jobId], (err,stdout,stderr) => err ? reject(new Error(stderr||err.message)) : resolve(true));
   });
 }
 function setPrinterEnabled(name, enabled) {
   return new Promise((resolve,reject) => {
+    if (isDemoName(name)) {
+      const p = DEMO_PRINTERS.find(x => x.name.toLowerCase() === name.toLowerCase());
+      if (enabled) {
+        demo.paused.delete(p.name);
+        demo.jobs.filter(j => j.printer === p.name && j.state === 'queued').forEach(j => { j.readyAt = Math.max(j.readyAt, Date.now() + 800); });
+      } else demo.paused.add(p.name);
+      return resolve(true);
+    }
     execFile(enabled?'cupsenable':'cupsdisable', [name], (err,stdout,stderr) => err ? reject(new Error(stderr||err.message)) : resolve(true));
   });
 }
 function setDefaultPrinter(name) {
   return new Promise((resolve,reject) => {
+    if (isDemoName(name)) { demo.defaultName = DEMO_PRINTERS.find(x => x.name.toLowerCase() === name.toLowerCase()).name; return resolve(true); }
+    demo.defaultName = null;
     execFile('lpadmin', ['-d', name], (err,stdout,stderr) => err ? reject(new Error(stderr||err.message)) : resolve(true));
   });
 }
@@ -859,6 +945,12 @@ function getCupsPrinterDetail() {
         const pm=line.match(/^printer\s+(\S+)\s+(is idle|is printing|disabled)/i);
         if (pm) printers.push({name:pm[1], state:pm[2]});
       });
+      if (demoOn()) {
+        demoTick();
+        DEMO_PRINTERS.forEach(p => printers.push({ name: p.name, demo: true,
+          state: demo.paused.has(p.name) ? 'disabled' : demo.jobs.some(j => j.printer === p.name && j.state === 'printing') ? 'is printing' : 'is idle' }));
+        defaultPrinter = demo.defaultName || defaultPrinter || DEMO_PRINTERS[0].name;
+      }
       resolve({defaultPrinter, printers});
     });
   });
@@ -1002,7 +1094,11 @@ function jpegsToPdf(images, dpi) {
 // ── eSCL scan trigger (scanimage / sane-airscan) ───────────────────────────────
 let scanDevicesCache = { devices: [], at: 0 };
 const SCAN_DEVICES_TTL_MS = 30 * 1000;
-function listScanDevices(forceRefresh) {
+async function listScanDevices(forceRefresh) {
+  const devices = await listRealScanDevices(forceRefresh);
+  return demoOn() ? devices.concat([DEMO_SCANNER]) : devices;
+}
+function listRealScanDevices(forceRefresh) {
   if (!forceRefresh && (Date.now() - scanDevicesCache.at) < SCAN_DEVICES_TTL_MS) {
     return Promise.resolve(scanDevicesCache.devices);
   }
@@ -1022,6 +1118,12 @@ function triggerScan(deviceId, source, username) {
   return new Promise((resolve, reject) => {
     if (!deviceId) return reject(new Error('No scanner device specified'));
     const file = path.join(SCAN_DIR, `scan-${Date.now()}.pdf`);
+    if (deviceId === DEMO_SCANNER.id && demoOn()) {
+      return setTimeout(() => {
+        try { fs.writeFileSync(file, jpegsToPdf([demoScanPage('Color')], 200)); setScanOwner(path.basename(file), username); resolve(path.basename(file)); }
+        catch (e) { reject(e); }
+      }, 2500);
+    }
     const args = ['-d', deviceId, '--format=pdf', '-o', file];
     if (source && source !== 'Flatbed') args.push('--source', source);
     execFile('scanimage', args, { timeout: 120000 }, (err, stdout, stderr) => {
@@ -1038,16 +1140,18 @@ app.use(express.json());
 // Printers CRUD
 app.get('/api/printers', (req,res) => {
   const allowed = allowedPrinterObjs(req.user);
-  if (!allowed) return res.json(cache);
+  const c = liveCache();
+  if (!allowed) return res.json(c);
   const ids = new Set(allowed.map(p=>p.id));
-  res.json({ ...cache, data: (cache.data||[]).filter(p=>ids.has(p.id)) });
+  res.json({ ...c, data: (c.data||[]).filter(p=>ids.has(p.id)) });
 });
 app.get('/api/printers/refresh', async (req,res) => {
   await refreshAll();
   const allowed = allowedPrinterObjs(req.user);
-  if (!allowed) return res.json(cache);
+  const c = liveCache();
+  if (!allowed) return res.json(c);
   const ids = new Set(allowed.map(p=>p.id));
-  res.json({ ...cache, data: (cache.data||[]).filter(p=>ids.has(p.id)) });
+  res.json({ ...c, data: (c.data||[]).filter(p=>ids.has(p.id)) });
 });
 app.post('/api/printers', async (req,res) => {
   const {name,ip,brand,location,community,autoProvision}=req.body;
@@ -1061,7 +1165,9 @@ app.post('/api/printers', async (req,res) => {
   }
   res.json({ok:true,id});
 });
-app.put('/api/printers/:id', async (req,res) => {
+const demoLocked = (req,res,next) => String(req.params.id).startsWith('demo-')
+  ? res.status(400).json({error:"Demo printers can't be changed. Turn off demo mode in Settings to remove them."}) : next();
+app.put('/api/printers/:id', demoLocked, async (req,res) => {
   const idx=PRINTERS.findIndex(p=>p.id===Number(req.params.id));
   if (idx===-1) return res.status(404).json({error:'not found'});
   const {autoProvision, ...rest} = req.body;
@@ -1073,7 +1179,7 @@ app.put('/api/printers/:id', async (req,res) => {
   }
   res.json({ok:true});
 });
-app.delete('/api/printers/:id', (req,res) => {
+app.delete('/api/printers/:id', demoLocked, (req,res) => {
   PRINTERS=PRINTERS.filter(p=>p.id!==Number(req.params.id));
   cache.data=cache.data.filter(p=>p.id!==Number(req.params.id));
   savePrinters(); res.json({ok:true});
@@ -1123,7 +1229,7 @@ app.post('/api/print', upload.single('file'), async (req,res) => {
   let conv = null;
   try {
     let toPrint = req.file.path;
-    if (OFFICE_EXT.test(req.file.originalname)) { conv = await convertToPdf(req.file.path); toPrint = conv.pdfPath; }
+    if (OFFICE_EXT.test(req.file.originalname) && !isDemoName(printer)) { conv = await convertToPdf(req.file.path); toPrint = conv.pdfPath; }
     const result = await printFile(toPrint, printer, copies||1, duplex||'none', color||'', req.file.originalname, pageRanges);
     if (result.jobId) rememberJobOwner(result.jobId, req.user.username);
     res.json({ok:true,...result});
@@ -1184,6 +1290,7 @@ app.post('/api/settings', (req,res) => {
   SETTINGS = {...SETTINGS, ...req.body,
     telegram:{...SETTINGS.telegram, ...(req.body.telegram||{})},
     network:{...SETTINGS.network, ...(req.body.network||{})}};
+  if (req.body.demoMode !== undefined) { SETTINGS.demoMode = !!req.body.demoMode; if (!SETTINGS.demoMode) resetDemo(); }
   saveSettings();
   res.json({ok:true, settings:SETTINGS});
 });
@@ -1255,7 +1362,12 @@ app.post('/api/cups/printers/:name/default', async (req,res) => {
 // Matches each CUPS queue to its SNMP-monitored printer by name (the same convention the
 // rest of PrintDash uses) and turns the raw state into one short sentence plus a hint.
 function describePrinter(queueName, cupsState) {
-  const snmpP = (cache.data||[]).find(p => p.name.toLowerCase() === queueName.toLowerCase());
+  const d = describeQueue(queueName, cupsState);
+  if (isDemoName(queueName)) d.hint = (d.hint ? d.hint + ' ' : '') + 'This is a demo printer, so nothing really prints.';
+  return d;
+}
+function describeQueue(queueName, cupsState) {
+  const snmpP = (liveCache().data||[]).find(p => p.name.toLowerCase() === queueName.toLowerCase());
   const st = String(cupsState||'').toLowerCase();
   const out = (level, title, hint) => ({ level, title, hint: hint||'' });
   if (st.includes('disabled')) return out('bad', 'The printer is paused', 'Ask the person who set it up to turn it back on.');
@@ -1308,7 +1420,7 @@ async function pickScanner(user) {
   let devices = await listScanDevices(false);
   const allowed = allowedPrinterObjs(user);
   if (allowed) devices = devices.filter(d => deviceMatchesAllowed(d.id, allowed));
-  const pref = user.simplePrinter && PRINTERS.find(p => p.name.toLowerCase() === user.simplePrinter.toLowerCase());
+  const pref = user.simplePrinter && allPrinters().find(p => p.name.toLowerCase() === user.simplePrinter.toLowerCase());
   return (pref && pref.ip && devices.find(d => d.id.includes(pref.ip))) || devices[0] || null;
 }
 app.get('/api/simple/scanner', async (req,res) => {
@@ -1329,6 +1441,13 @@ app.post('/api/simple/scan/page', async (req,res) => {
   const file = path.join(dir, id + '.jpg');
   const mode = (req.body && req.body.color) === 'gray' ? 'Gray' : 'Color';
   scanBusy.add(user.username);
+  if (dev.id === DEMO_SCANNER.id) {
+    return setTimeout(() => {
+      scanBusy.delete(user.username);
+      try { fs.writeFileSync(file, demoScanPage(mode)); res.json({ ok:true, id, pages: pendingPages(user).length }); }
+      catch (e) { res.status(500).json({error:e.message}); }
+    }, 2500);
+  }
   execFile('scanimage', ['-d', dev.id, '--format=jpeg', '--resolution', String(SCAN_DPI), '--mode', mode, '-o', file], { timeout: 120000 }, (err, _o, stderr) => {
     scanBusy.delete(user.username);
     if (err || !fs.existsSync(file)) { try { fs.unlinkSync(file); } catch {} return res.status(500).json({error:(stderr||'').trim() || (err && err.message) || 'Scan failed'}); }

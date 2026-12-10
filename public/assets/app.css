@@ -382,3 +382,8 @@ textarea.input { height: auto; padding: 10px 12px; resize: vertical; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 .field > .stepper, .field > .segmented { align-self: flex-start; }
+
+.demo-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 28px 4px; padding: 10px 14px; border-radius: 12px; background: var(--accent-soft, #eef2ff); color: var(--text); border: 1px solid var(--border); font-size: 13.5px; }
+.demo-banner > span { flex: 1; min-width: 200px; }
+.demo-banner .btn { margin-left: auto; }
+@media (max-width: 860px) { .demo-banner { margin: 0 16px 4px; } }

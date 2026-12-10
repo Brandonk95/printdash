@@ -21,6 +21,7 @@ services:
       ADMIN_PASSWORD: admin123
       # Optional: the address people use to reach PrintDash, used in sign-in links/QR codes.
       # PUBLIC_URL: http://192.168.1.10:3003
+      # DEMO_MODE: "true"        # pretend printers and scanner, for trying it out
       # Optional: use a CUPS server elsewhere instead of the built-in one.
       # CUPS_SERVER: 192.168.1.10:631
     volumes:

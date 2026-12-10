@@ -284,6 +284,25 @@ function printerCard(p) {
   </article>`;
 }
 
+// ── Demo mode ─────────────────────────────────────────────────────────────────
+async function setDemo(on) {
+  try {
+    await api.post('/api/settings', { demoMode: on });
+    S.me.demoMode = on;
+    renderDemoBanner();
+    toast(on ? 'Demo mode is on. Try printing to a demo printer.' : 'Demo mode is off');
+    await loadPrinters().catch(() => {});
+    route();
+  } catch (e) { toast(e.message, 'bad'); }
+}
+function renderDemoBanner() {
+  let b = $('#demo-banner');
+  if (!S.me || !S.me.demoMode) { if (b) b.remove(); return; }
+  if (!b) { b = document.createElement('div'); b.id = 'demo-banner'; b.className = 'demo-banner'; $('#content').before(b); }
+  b.innerHTML = `${icon('play', 'sm')}<span><b>Demo mode is on.</b> The demo printers and scanner are pretend, so nothing really prints.</span>`
+    + (isAdmin() ? `<button class="btn btn-secondary btn-sm" data-action="demo-off" data-busy="Turning off">Turn off</button>` : '');
+}
+
 // ── Views ─────────────────────────────────────────────────────────────────────
 const RENDER = {};
 
@@ -300,7 +319,8 @@ RENDER.overview = async c => {
     const stat = (ic, cls, val, label) => `<div class="card stat"><div class="stat-icon ${cls}">${icon(ic)}</div><div><div class="stat-value">${val}</div><div class="stat-label">${label}</div></div></div>`;
     c.innerHTML = !P.length
       ? `<div class="card">${emptyState('printer', 'No printers yet', 'Add a printer by its IP address, or let PrintDash look for printers on your network.',
-          `<div class="row" style="justify-content:center"><button class="btn btn-primary" data-action="add-printer">${icon('plus', 'sm')}Add printer</button><button class="btn btn-secondary" data-go="discover">${icon('search', 'sm')}Discover</button></div>`)}</div>`
+          `<div class="row" style="justify-content:center"><button class="btn btn-primary" data-action="add-printer">${icon('plus', 'sm')}Add printer</button><button class="btn btn-secondary" data-go="discover">${icon('search', 'sm')}Discover</button></div>
+          <p class="muted" style="margin:18px 0 0;font-size:13.5px">No printer handy? <button class="btn btn-secondary btn-sm" data-action="demo-on" data-busy="Turning on">${icon('play', 'sm')}Try demo mode</button></p>`)}</div>`
       : `<div class="stats">
           ${stat('printer', 'accent', `${online}<span class="muted" style="font-size:16px;font-weight:600"> / ${P.length}</span>`, 'Online')}
           ${stat('activity', printing ? 'ok' : '', printing, 'Printing now')}
@@ -583,6 +603,10 @@ RENDER.settings = async c => {
             <li>Paste both above, save, then send a test.</li></ol></div></details>
       </div>
     </div>
+    <div class="card">
+      <div class="card-head"><div><div class="card-title">Demo mode</div><div class="card-desc">Adds two pretend printers and a pretend scanner so you can try everything, including simple mode, without real hardware. Nothing really prints. Your real printers keep working alongside them.</div></div>
+        <label class="switch"><input type="checkbox" id="s-demo" data-action="toggle-demo" ${s.demoMode ? 'checked' : ''}/><span></span></label></div>
+    </div>
     <div class="card card-pad">
       <div class="card-title">Network</div><div class="card-desc" style="margin-bottom:16px">The subnet the Discover page scans by default.</div>
       <div class="row" style="align-items:flex-end"><div class="field" style="margin:0;flex:1"><label>Default subnet</label><input class="input mono" id="s-subnet" placeholder="192.168.1.0/24" value="${esc(n.scanSubnet || '')}"/></div>
@@ -850,6 +874,9 @@ const ACTIONS = {
       try { await api.post('/api/settings/test-telegram', { botToken, chatId }); toast('Test message sent. Check Telegram.'); } catch (e) { toast(e.message, 'bad'); }
     });
   },
+  'demo-on': async btn => withBusy(btn, async () => { await setDemo(true); }),
+  'demo-off': async btn => withBusy(btn, async () => { await setDemo(false); }),
+  'toggle-demo': async el => { el.disabled = true; try { await setDemo(el.checked); } finally { el.disabled = false; } },
   'save-network': async btn => withBusy(btn, async () => {
     try { await api.post('/api/settings', { network: { scanSubnet: $('#s-subnet').value.trim() } }); toast('Network settings saved'); } catch (e) { toast(e.message, 'bad'); }
   }),
@@ -887,6 +914,7 @@ async function init() {
 
   S.me = await api.get('/api/me');
   if (S.me.simpleMode) { location.href = '/'; return; }
+  renderDemoBanner();
   const name = S.me.displayName || S.me.username;
   $('#me-avatar').textContent = name.slice(0, 1);
   $('#me-name').textContent = name;
