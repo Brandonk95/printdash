@@ -1,0 +1,32 @@
+# PrintDash with plain Docker Compose:
+#   docker compose up -d --build
+# Then open http://SERVER_IP:3003 (default login admin / admin123 unless ADMIN_PASSWORD is set).
+#
+# For CasaOS, use casaos/docker-compose.yml instead (see README).
+name: printdash
+
+services:
+  printdash:
+    build: .
+    image: printdash:latest
+    container_name: printdash
+    restart: unless-stopped
+    # Host networking lets PrintDash reach printers on your LAN for SNMP monitoring and
+    # network discovery. The app listens on PORT (3003); CUPS is internal-only.
+    network_mode: host
+    environment:
+      TZ: America/New_York
+      PORT: "3003"
+      # Password for the first admin account (only used the very first time).
+      ADMIN_PASSWORD: admin123
+      # Optional: the address people use to reach PrintDash, used in sign-in links/QR codes.
+      # PUBLIC_URL: http://192.168.1.10:3003
+      # Optional: use a CUPS server elsewhere instead of the built-in one.
+      # CUPS_SERVER: 192.168.1.10:631
+    volumes:
+      - ./data:/data          # users, printers, settings, sessions, scanner config
+      - ./data/cups:/etc/cups # print queues
+      - ./scans:/scans        # scanned files
+    # USB printers: uncomment to pass the USB bus through.
+    # devices:
+    #   - /dev/bus/usb:/dev/bus/usb

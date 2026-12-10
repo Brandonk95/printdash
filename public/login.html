@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Sign in · PrintDash</title>
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml"/>
+<link rel="stylesheet" href="/assets/app.css"/>
+<script>document.documentElement.dataset.theme = localStorage.getItem('pd-theme') || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');</script>
+</head>
+<body>
+<main class="auth">
+  <form class="card auth-card" id="form" autocomplete="on">
+    <div class="brand">
+      <div class="brand-mark"><svg class="i" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg></div>
+      PrintDash
+    </div>
+    <h1>Welcome back</h1>
+    <p class="sub">Sign in to print and manage your printers.</p>
+    <div class="status-box bad auth-err" id="err" role="alert"></div>
+    <div class="field">
+      <label for="u">Username</label>
+      <input class="input" id="u" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus/>
+    </div>
+    <div class="field">
+      <label for="p">Password</label>
+      <input class="input" id="p" name="password" type="password" autocomplete="current-password" required/>
+    </div>
+    <button class="btn btn-primary btn-lg btn-block" id="btn" type="submit">Sign in</button>
+  </form>
+</main>
+<script>
+const form = document.getElementById('form'), btn = document.getElementById('btn'), err = document.getElementById('err');
+function showErr(msg) { err.textContent = msg; err.style.display = 'flex'; }
+if (new URLSearchParams(location.search).get('link') === 'invalid') showErr('That sign-in link has expired or was replaced. Ask for a new one, or sign in below.');
+form.addEventListener('submit', async e => {
+  e.preventDefault();
+  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Signing in…'; err.style.display = 'none';
+  try {
+    const r = await fetch('/api/login', { method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ username: document.getElementById('u').value, password: document.getElementById('p').value }) });
+    const d = await r.json();
+    if (d.ok) { location.href = '/'; return; }
+    showErr(d.error || 'Sign in failed');
+  } catch { showErr('Could not reach the server'); }
+  btn.disabled = false; btn.textContent = 'Sign in';
+});
+</script>
+</body>
+</html>

@@ -7,3 +7,9 @@ settings.json
 
 *.tmp
 .env
+# Docker / runtime data
+data/
+scans/
+sessions.json
+alert-state.json
+.claude/

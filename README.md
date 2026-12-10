@@ -2,7 +2,56 @@
 
 <img width="1376" height="768" alt="PrintDash Banner" src="https://github.com/user-attachments/assets/312fb595-4a8f-41dc-8233-bd5df12c4ded" />
 
-A self-hosted office printer management dashboard with SNMP-based toner/status monitoring, print job control, network scanning, and Telegram alerts — all from a single Node.js process.
+A self-hosted printer dashboard with SNMP toner/status monitoring, print job control, network scanning and Telegram alerts — plus a **simple mode** that makes printing easy for people who find printers confusing. Runs as a single Node.js process or a single Docker container (CasaOS-ready).
+
+> Based on [PrintDash by isuruwa](https://github.com/isuruwa/printdash) (MIT).
+
+---
+
+## Quick start (Docker / CasaOS)
+
+The Docker image bundles everything: the app, CUPS for printing, SANE + sane-airscan for scanning, and LibreOffice so Word, Excel and PowerPoint files can be printed. Nothing needs installing on the host.
+
+### Docker Compose
+
+```bash
+git clone <your fork> printdash && cd printdash
+docker compose up -d --build
+```
+
+Open `http://SERVER_IP:3003` and sign in as `admin` with the `ADMIN_PASSWORD` from `docker-compose.yml` (default `admin123`; change it after first sign-in).
+
+### CasaOS
+
+1. Push this repo to your GitHub account. The **Docker image** workflow (`.github/workflows/docker.yml`) builds `ghcr.io/<your-username>/printdash:latest` for amd64 and arm64. In GitHub → your profile → *Packages* → *printdash* → *Package settings*, set visibility to **Public** so CasaOS can pull it without credentials.
+2. Open `casaos/docker-compose.yml` and replace `YOUR_GITHUB_USERNAME` (lowercase).
+3. In CasaOS: **App Store → + (Custom Install) → Import**, paste the file, and install.
+
+Data lands in `/DATA/AppData/printdash/` and scans in `/DATA/Documents/Scans`.
+
+### Container notes
+
+- **Host networking** is used so PrintDash can reach printers on your LAN (SNMP monitoring, network discovery). CUPS inside the container only listens on an internal socket, so it never clashes with a CUPS server on the host.
+- **Volumes:** `/data` (users, printers, settings, sessions, scanner config), `/etc/cups` (print queues), `/scans` (scanned files).
+- **USB printers:** uncomment the `devices` section in `docker-compose.yml`.
+- **Smaller image:** `docker build --build-arg WITH_OFFICE=false .` drops LibreOffice (~400 MB); Office files then need to be saved as PDF first.
+
+---
+
+## Simple mode (for parents and grandparents)
+
+Turn on **Simple mode** for a user (Users → edit → *Simple mode*) and their screen becomes a single big, high-contrast page:
+
+1. A plain-language printer status: *"The printer is ready"*, *"The printer is out of paper — put more paper in the tray"*, *"The printer seems to be turned off"*.
+2. One huge **Choose what to print** button (opens Photos / Files on a phone).
+3. A preview, giant **− 1 +** copies buttons, and a big **Print** button.
+4. *"Printing… your pages are coming out"* → *"All done!"*, with a **Stop printing** button in case of a mistake.
+
+No menus, settings or sign-out button to get lost in. Optional per-user settings: a display name (*"Hello, Mom!"*) and a fixed printer so there is no choice to make at all.
+
+**No passwords:** on the Users page, click **Sign-in link** to get a link and QR code. Scan it with their phone (or open it on their computer) and they stay signed in for a year. Add it to the home screen and it works like an app. Making a new link turns the old one off; devices already signed in stay signed in.
+
+Admins can see exactly what a simple-mode user sees at `/simple`.
 
 ---
 
@@ -46,16 +95,18 @@ A self-hosted office printer management dashboard with SNMP-based toner/status m
 - Test message button to verify your bot token and chat ID
 
 ### Dashboard & Auth
-- Dark-themed responsive web UI
-- Role-based login — `admin` (full access) and `user` (read-only monitoring)
-- Admin user management (add, change password, delete)
+- Modern responsive UI with light and dark themes, installable as an app (PWA)
+- Role-based login — `admin` (full access) and `user` (print and scan)
+- Per-user printer restrictions, simple mode, and one-tap sign-in links with QR codes
+- Sessions survive restarts; login rate limiting
 - Settings page with live Telegram configuration
 
- <img width="1897" height="904" alt="2026-07-06 16_58_24-PrintDash and 25 more pages - Personal - Microsoft​ Edge" src="https://github.com/user-attachments/assets/fc40b844-6459-400f-8ea5-0022417cb3ec" />
 
 ---
 
-## Requirements
+## Running without Docker
+
+### Requirements
 
 - Node.js 18+
 - Network access (SNMP, UDP 161) to your printers
@@ -65,7 +116,7 @@ A self-hosted office printer management dashboard with SNMP-based toner/status m
 
 ***On Debian/Ubuntu:***
 
-## 1. Installation
+### 1. Installation
 
 ```bash
 sudo apt update
@@ -79,7 +130,7 @@ cp printers.example.json printers.json
 cp settings.example.json settings.json
 ```
 
-## 2. Run
+### 2. Run
 
 ```bash
 npm start
@@ -93,7 +144,7 @@ pm2 save
 
 ```
 
-## 3. Dashboard
+### 3. Dashboard
 
 Open `http://SERVER_IP:3003`
 
@@ -103,11 +154,11 @@ Username: admin
 Password: admin123
 ```
 
-## 4. Add a printer
+### 4. Add a printer
 
-1.  Overview → **+ Add Printer**
+1.  Overview → **Add printer**
 2.  Enter Name, IP address, Brand, SNMP community (`public`)
-3.  Check **"Also create CUPS print queue + SANE scan device"**
+3.  Leave **"Create print & scan queue"** on
 4.  Save
 
 This creates:
@@ -116,7 +167,7 @@ This creates:
 -   CUPS print queue: `lpadmin -p "<name>" -E -v ipp://<ip>/ipp/print -m everywhere`
 -   SANE scan entry in `/etc/sane.d/airscan.conf`: `"<name>" = http://<ip>:80/eSCL, eSCL`
 
-## 5. If auto-provisioning fails, add manually
+### 5. If auto-provisioning fails, add manually
 
 CUPS:
 
@@ -134,15 +185,15 @@ scanimage -L
 
 Name must match exactly in: PrintDash printer name, CUPS queue name, airscan.conf entry.
 
-## 6. Add a user
+### 6. Add a user
 
-1.  Users → Add User
-2.  Enter username, password
-3. Select a Role
+1.  Users → **Add user**
+2.  Enter a name, username and password, and pick a role
+3.  For a parent: turn on **Simple mode**, then send them a **Sign-in link**
 
-## 7. Enable scan-to-folder from the printer
+### 7. Enable scan-to-folder from the printer
 
-1.  Settings → Scans → copy the Samba config block
+1.  Scans → *Set up scan-to-folder* → copy the Samba config block
 2.  Add to `/etc/samba/smb.conf`
 ```bash
 systemctl restart smbd
@@ -151,14 +202,21 @@ systemctl restart smbd
 
 
 
-## Default Environment variables
+## Environment variables
 
--   `USERS_FILE` — default `./users.json`
--   `DATA_FILE` — default `./printers.json`
--   `SETTINGS_FILE` — default `./settings.json`
--   `SCAN_DIR` — default `/opt/scans`
--   `UPLOAD_DIR` — default `/tmp/printdash-uploads`
--   `AIRSCAN_CONF` — default `/etc/sane.d/airscan.conf`
+| Variable | Default | Purpose |
+|---|---|---|
+| `PORT` | `3003` | Web port |
+| `DATA_DIR` | `.` (Docker: `/data`) | Folder for users, printers, settings, sessions and alert state |
+| `ADMIN_PASSWORD` | `admin123` | Password for the first admin account (first start only) |
+| `PUBLIC_URL` | — | Address used in sign-in links, e.g. `http://192.168.1.10:3003` (otherwise taken from the browser's address) |
+| `CUPS_SERVER` | — | Use an external CUPS server instead of the bundled one (Docker) |
+| `SCAN_DIR` | `/opt/scans` (Docker: `/scans`) | Where scans are saved |
+| `UPLOAD_DIR` | system temp folder | Temporary upload folder |
+| `AIRSCAN_CONF` | `/etc/sane.d/airscan.conf` (Docker: `/data/airscan.conf`) | sane-airscan config that new scanners are added to |
+| `USERS_FILE`, `DATA_FILE`, `SETTINGS_FILE`, `ALERT_STATE_FILE` | inside `DATA_DIR` | Override individual file locations |
+
+**Upgrading from v4:** existing `users.json`, `printers.json` and `settings.json` keep working in place. A fresh install now creates only the `admin` account (no default `user`/`user123`).
 
 ## License
 

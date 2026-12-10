@@ -2,6 +2,7 @@
 const express = require('express');
 const snmp    = require('net-snmp');
 const multer  = require('multer');
+const QRCode  = require('qrcode');
 const fs      = require('fs');
 const path    = require('path');
 const https   = require('https');
@@ -9,38 +10,82 @@ const os      = require('os');
 const { execFile, exec } = require('child_process');
 const crypto  = require('crypto');
 const app  = express();
-const PORT = 3003;
+const PORT = Number(process.env.PORT) || 3003;
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+// All persistent state lives in DATA_DIR (default: the app folder, for backwards compatibility).
+// In Docker this is /data, mounted as a volume.
+const DATA_DIR = process.env.DATA_DIR || '.';
+try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch {}
+const dataPath = f => path.join(DATA_DIR, f);
+
+// Writes a file atomically so a crash or container stop mid-write can't corrupt it.
+function writeJson(file, obj) {
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
+  fs.renameSync(tmp, file);
+}
 
 // ── Auth: users + sessions ──────────────────────────────────────────────────────
-const USERS_FILE = process.env.USERS_FILE || './users.json';
+const USERS_FILE = process.env.USERS_FILE || dataPath('users.json');
 function hashPassword(password, salt) {
   salt = salt || crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
   return `${salt}:${hash}`;
 }
 function verifyPassword(password, stored) {
+  if (!stored) return false;
   const [salt, hash] = stored.split(':');
   const check = crypto.scryptSync(password, salt, 64).toString('hex');
   try { return crypto.timingSafeEqual(Buffer.from(hash,'hex'), Buffer.from(check,'hex')); } catch { return false; }
 }
+const sha256 = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 function loadUsers() {
   try { if (fs.existsSync(USERS_FILE)) return JSON.parse(fs.readFileSync(USERS_FILE,'utf8')); } catch {}
-  // first-run defaults — CHANGE THESE PASSWORDS after first login
+  // First run: one admin account. Set ADMIN_PASSWORD to pick the password; otherwise it is
+  // admin123 and should be changed after first login.
   const defaults = [
-    { username:'admin', role:'admin', password: hashPassword('admin123') },
-    { username:'user',  role:'user',  password: hashPassword('user123') },
+    { username:'admin', role:'admin', password: hashPassword(process.env.ADMIN_PASSWORD || 'admin123') },
   ];
-  try { fs.writeFileSync(USERS_FILE, JSON.stringify(defaults,null,2)); } catch {}
+  try { writeJson(USERS_FILE, defaults); } catch {}
   return defaults;
 }
-function saveUsers() { try { fs.writeFileSync(USERS_FILE, JSON.stringify(USERS,null,2)); } catch {} }
+function saveUsers() { try { writeJson(USERS_FILE, USERS); } catch {} }
 let USERS = loadUsers();
+const findUser = name => USERS.find(u => u.username === name);
+// Simple mode only applies to regular users; admins always get the full dashboard.
+const isSimple = u => !!(u && u.role === 'user' && u.simpleMode);
+function publicUser(u) {
+  return {
+    username: u.username, displayName: u.displayName || '', role: u.role,
+    printerAccess: u.printerAccess || null,
+    simpleMode: !!u.simpleMode, simplePrinter: u.simplePrinter || '',
+    hasLoginLink: !!u.loginTokenHash,
+  };
+}
 
-const sessions = new Map(); // token -> {username, role, exp}
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12h
-function createSession(user) {
+// Sessions are persisted so restarting the container doesn't sign everyone out.
+const SESSIONS_FILE = dataPath('sessions.json');
+const SESSION_TTL_MS        = 12 * 60 * 60 * 1000;       // 12h for regular sign-ins
+const SIMPLE_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;  // 1 year for simple-mode users
+const sessions = new Map(); // token -> {username, exp}
+try {
+  const raw = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+  for (const [t, s] of Object.entries(raw)) if (s && s.exp > Date.now()) sessions.set(t, s);
+} catch {}
+let _sessSaveTimer = null;
+function saveSessions() {
+  clearTimeout(_sessSaveTimer);
+  _sessSaveTimer = setTimeout(() => {
+    try { writeJson(SESSIONS_FILE, Object.fromEntries(sessions)); } catch {}
+  }, 200);
+}
+function createSession(user, res) {
   const token = crypto.randomBytes(32).toString('hex');
-  sessions.set(token, { username:user.username, role:user.role, printerAccess:user.printerAccess||null, exp:Date.now()+SESSION_TTL_MS });
+  const ttl = isSimple(user) ? SIMPLE_SESSION_TTL_MS : SESSION_TTL_MS;
+  sessions.set(token, { username:user.username, exp:Date.now()+ttl });
+  saveSessions();
+  res.setHeader('Set-Cookie', `session=${token}; HttpOnly; Path=/; Max-Age=${Math.floor(ttl/1000)}; SameSite=Lax`);
   return token;
 }
 // Returns null = unrestricted (admin, or user with no restriction set).
@@ -60,132 +105,186 @@ function parseCookies(req) {
   const out = {};
   (req.headers.cookie || '').split(';').forEach(p => {
     const i = p.indexOf('=');
-    if (i>-1) out[p.slice(0,i).trim()] = decodeURIComponent(p.slice(i+1).trim());
+    if (i>-1) { try { out[p.slice(0,i).trim()] = decodeURIComponent(p.slice(i+1).trim()); } catch {} }
   });
   return out;
 }
-function getSession(req) {
+// Resolves the signed-in user. Always reads the live user record, so role / simple-mode /
+// printer-access changes made by an admin take effect on the next request.
+function getSessionUser(req) {
   const token = parseCookies(req).session;
   if (!token) return null;
   const s = sessions.get(token);
-  if (!s || s.exp < Date.now()) { sessions.delete(token); return null; }
-  return s;
+  if (!s || s.exp < Date.now()) { if (s) { sessions.delete(token); saveSessions(); } return null; }
+  const u = findUser(s.username);
+  if (!u) { sessions.delete(token); saveSessions(); return null; }
+  return u;
 }
 // API routes the 'user' role IS allowed to use (everything else is admin-only)
 const USER_ALLOWED = [
   /^\/api\/me$/, /^\/api\/logout$/,
   /^\/api\/printers$/, /^\/api\/printers\/refresh$/,
   /^\/api\/cups\/printers$/, /^\/api\/print$/, /^\/api\/cups\/jobs$/,
+  /^\/api\/cups\/jobs\/[^/]+\/status$/, /^\/api\/cups\/jobs\/[^/]+\/cancel$/,
+  /^\/api\/simple\/status$/,
   /^\/api\/scans/,
 ];
+const PUBLIC_PATHS = [/^\/login$/, /^\/api\/login$/, /^\/assets\//, /^\/k\/[a-f0-9]+$/, /^\/manifest\.json$/, /^\/sw\.js$/, /^\/healthz$/];
+
+app.disable('x-powered-by');
+app.use('/assets', express.static(path.join(PUBLIC_DIR, 'assets'), { maxAge: 0 }));
+app.get('/healthz', (_req,res) => res.json({ok:true}));
+
 app.use((req, res, next) => {
-  if (req.path === '/login' || req.path === '/api/login') return next();
-  const session = getSession(req);
-  if (!session) {
+  if (PUBLIC_PATHS.some(re => re.test(req.path))) return next();
+  const user = getSessionUser(req);
+  if (!user) {
     if (req.path.startsWith('/api/')) return res.status(401).json({error:'Not authenticated'});
     return res.redirect('/login');
   }
-  req.user = session;
-  if (req.path.startsWith('/api/') && session.role !== 'admin') {
+  req.user = user;
+  if (req.path.startsWith('/api/') && user.role !== 'admin') {
     const allowed = USER_ALLOWED.some(re => re.test(req.path));
     if (!allowed) return res.status(403).json({error:'Forbidden — admin access required'});
   }
   next();
 });
-app.get('/login', (_req,res) => res.send(LOGIN_HTML));
+
+// ── Pages ─────────────────────────────────────────────────────────────────────
+const sendPage = (res, file) => { res.setHeader('Cache-Control','no-cache'); res.sendFile(path.join(PUBLIC_DIR, file)); };
+app.get('/login', (req,res) => {
+  if (getSessionUser(req)) return res.redirect('/');
+  sendPage(res, 'login.html');
+});
+app.get('/', (req,res) => sendPage(res, isSimple(req.user) ? 'simple.html' : 'index.html'));
+// Admins (and regular users) can open the simple screen to see what a simple-mode user sees.
+app.get('/simple', (_req,res) => sendPage(res, 'simple.html'));
+
+// One-tap sign-in link for simple-mode users (e.g. scanned as a QR code on a parent's phone).
+const loginLinkAttempts = new Map(); // ip -> {count, reset}
+app.get('/k/:token', (req,res) => {
+  const ip = req.ip || '';
+  const a = loginLinkAttempts.get(ip) || { count:0, reset:Date.now()+15*60*1000 };
+  if (a.reset < Date.now()) { a.count = 0; a.reset = Date.now()+15*60*1000; }
+  if (++a.count > 30) return res.status(429).send('Too many attempts, try again later.');
+  loginLinkAttempts.set(ip, a);
+  const h = sha256(req.params.token);
+  const user = USERS.find(u => u.loginTokenHash && u.loginTokenHash === h);
+  if (!user) return res.redirect('/login?link=invalid');
+  createSession(user, res);
+  res.redirect('/');
+});
+
+// ── Auth API ──────────────────────────────────────────────────────────────────
+const loginAttempts = new Map(); // ip -> {count, reset}
 app.post('/api/login', express.json(), (req,res) => {
+  const ip = req.ip || '';
+  const a = loginAttempts.get(ip) || { count:0, reset:Date.now()+15*60*1000 };
+  if (a.reset < Date.now()) { a.count = 0; a.reset = Date.now()+15*60*1000; }
+  if (a.count >= 20) return res.status(429).json({error:'Too many attempts. Wait a few minutes and try again.'});
   const { username, password } = req.body || {};
-  const user = USERS.find(u => u.username === username);
+  const user = USERS.find(u => u.username.toLowerCase() === String(username||'').trim().toLowerCase());
   if (!user || !verifyPassword(password||'', user.password)) {
-    return res.status(401).json({error:'Invalid username or password'});
+    a.count++; loginAttempts.set(ip, a);
+    return res.status(401).json({error:'Wrong username or password'});
   }
-  const token = createSession(user);
-  res.setHeader('Set-Cookie', `session=${token}; HttpOnly; Path=/; Max-Age=${SESSION_TTL_MS/1000}; SameSite=Lax`);
-  res.json({ok:true, role:user.role});
+  loginAttempts.delete(ip);
+  createSession(user, res);
+  res.json({ok:true, role:user.role, simpleMode:isSimple(user)});
 });
 app.post('/api/logout', (req,res) => {
   const token = parseCookies(req).session;
-  if (token) sessions.delete(token);
+  if (token) { sessions.delete(token); saveSessions(); }
   res.setHeader('Set-Cookie', 'session=; HttpOnly; Path=/; Max-Age=0');
   res.json({ok:true});
 });
-app.get('/api/me', (req,res) => res.json({username:req.user.username, role:req.user.role}));
-app.get('/api/users', (_req,res) => {
-  res.json({users: USERS.map(u=>({username:u.username, role:u.role, printerAccess:u.printerAccess||null}))});
-});
-app.post('/api/users', express.json(), (req,res) => {
-  const { username, password, role, printerAccess } = req.body || {};
-  if (!username || !password || !['admin','user'].includes(role)) return res.status(400).json({error:'username, password, and valid role required'});
-  if (USERS.find(u=>u.username===username)) return res.status(409).json({error:'username already exists'});
-  const newUser = { username, role, password: hashPassword(password) };
-  if (role === 'user' && Array.isArray(printerAccess) && printerAccess.length) {
-    newUser.printerAccess = printerAccess.map(Number);
+app.get('/api/me', (req,res) => res.json(publicUser(req.user)));
+
+// ── Users API (admin) ─────────────────────────────────────────────────────────
+const USERNAME_RE = /^[a-zA-Z0-9._-]{1,32}$/;
+function applyUserFields(u, body) {
+  const { displayName, printerAccess, simpleMode, simplePrinter } = body;
+  if (displayName !== undefined) {
+    const d = String(displayName||'').trim().slice(0,40);
+    if (d) u.displayName = d; else delete u.displayName;
   }
-  USERS.push(newUser);
-  saveUsers();
-  res.json({ok:true});
-});
-app.put('/api/users/:username', express.json(), (req,res) => {
-  const u = USERS.find(x=>x.username===req.params.username);
-  if (!u) return res.status(404).json({error:'not found'});
-  const { password, role, printerAccess } = req.body || {};
-  if (role) { if (!['admin','user'].includes(role)) return res.status(400).json({error:'invalid role'}); u.role = role; }
-  if (password) u.password = hashPassword(password);
   if (printerAccess !== undefined) {
     if (Array.isArray(printerAccess) && printerAccess.length) u.printerAccess = printerAccess.map(Number);
     else delete u.printerAccess; // empty/[] => unrestricted
   }
-  if (u.role === 'admin') delete u.printerAccess;
+  if (simpleMode !== undefined) { if (simpleMode) u.simpleMode = true; else delete u.simpleMode; }
+  if (simplePrinter !== undefined) {
+    const p = String(simplePrinter||'').trim();
+    if (p) u.simplePrinter = p; else delete u.simplePrinter;
+  }
+  if (u.role === 'admin') { delete u.printerAccess; delete u.simpleMode; delete u.simplePrinter; }
+}
+app.get('/api/users', (_req,res) => res.json({users: USERS.map(publicUser)}));
+app.post('/api/users', express.json(), (req,res) => {
+  const { username, password, role } = req.body || {};
+  if (!username || !password || !['admin','user'].includes(role)) return res.status(400).json({error:'Username, password and role are required'});
+  if (!USERNAME_RE.test(username)) return res.status(400).json({error:'Username can only use letters, numbers, dots, dashes and underscores'});
+  if (USERS.find(u=>u.username.toLowerCase()===username.toLowerCase())) return res.status(409).json({error:'That username is already taken'});
+  const newUser = { username, role, password: hashPassword(password) };
+  applyUserFields(newUser, req.body);
+  USERS.push(newUser);
   saveUsers();
-  for (const [token,s] of sessions) if (s.username===u.username) { s.role=u.role; s.printerAccess=u.printerAccess||null; }
-  res.json({ok:true});
+  res.json({ok:true, user:publicUser(newUser)});
+});
+app.put('/api/users/:username', express.json(), (req,res) => {
+  const u = findUser(req.params.username);
+  if (!u) return res.status(404).json({error:'not found'});
+  const { password, role } = req.body || {};
+  if (role) {
+    if (!['admin','user'].includes(role)) return res.status(400).json({error:'invalid role'});
+    if (u.role==='admin' && role!=='admin' && USERS.filter(x=>x.role==='admin').length<=1)
+      return res.status(400).json({error:'You need at least one admin'});
+    u.role = role;
+  }
+  if (password) u.password = hashPassword(password);
+  applyUserFields(u, req.body || {});
+  saveUsers();
+  res.json({ok:true, user:publicUser(u)});
 });
 app.delete('/api/users/:username', (req,res) => {
-  if (req.params.username === req.user.username) return res.status(400).json({error:"can't delete your own account"});
-  if (USERS.filter(u=>u.role==='admin').length<=1 && USERS.find(u=>u.username===req.params.username)?.role==='admin')
-    return res.status(400).json({error:'cannot delete the last admin'});
+  if (req.params.username === req.user.username) return res.status(400).json({error:"You can't delete your own account"});
+  if (USERS.filter(u=>u.role==='admin').length<=1 && findUser(req.params.username)?.role==='admin')
+    return res.status(400).json({error:'You need at least one admin'});
   USERS = USERS.filter(x=>x.username!==req.params.username);
   saveUsers();
   for (const [token,s] of sessions) if (s.username===req.params.username) sessions.delete(token);
+  saveSessions();
+  res.json({ok:true});
+});
+// Creates (or replaces) a user's one-tap sign-in link. Only the hash is stored.
+function baseUrl(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/,'');
+  return `${req.protocol}://${req.get('host')}`;
+}
+app.post('/api/users/:username/login-link', async (req,res) => {
+  const u = findUser(req.params.username);
+  if (!u) return res.status(404).json({error:'not found'});
+  if (u.role === 'admin') return res.status(400).json({error:'Sign-in links are only for regular users'});
+  const token = crypto.randomBytes(24).toString('hex');
+  u.loginTokenHash = sha256(token);
+  saveUsers();
+  const url = `${baseUrl(req)}/k/${token}`;
+  let qr = '';
+  try { qr = await QRCode.toString(url, { type:'svg', margin:1, errorCorrectionLevel:'M' }); } catch {}
+  res.json({ok:true, url, qr});
+});
+app.delete('/api/users/:username/login-link', (req,res) => {
+  const u = findUser(req.params.username);
+  if (!u) return res.status(404).json({error:'not found'});
+  delete u.loginTokenHash;
+  saveUsers();
   res.json({ok:true});
 });
 
-const LOGIN_HTML = `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>PrintDash Login</title>
-<style>
-body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f172a;display:flex;align-items:center;justify-content:center;height:100vh}
-.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:32px;width:300px}
-h1{color:#f1f5f9;font-size:1.1rem;margin:0 0 20px;display:flex;align-items:center;gap:8px}
-label{color:#94a3b8;font-size:.8rem;display:block;margin-bottom:4px}
-input{width:100%;box-sizing:border-box;background:#0f172a;border:1px solid #334155;border-radius:8px;padding:9px 10px;color:#f1f5f9;margin-bottom:14px;font-size:.85rem}
-button{width:100%;background:#3b82f6;color:#fff;border:none;border-radius:8px;padding:10px;font-weight:600;cursor:pointer;font-size:.85rem}
-button:disabled{opacity:.6}
-#err{color:#f87171;font-size:.78rem;margin-bottom:10px;min-height:14px}
-</style></head><body>
-<div class="card">
-  <h1>🖨 PrintDash</h1>
-  <div id="err"></div>
-  <label>Username</label><input id="u" autofocus/>
-  <label>Password</label><input id="p" type="password"/>
-  <button id="btn" onclick="doLogin()">Sign In</button>
-  <div style="text-align:center;color:#64748b;font-size:.72rem;margin-top:16px">Developed By Isuru</div>
-</div>
-<script>
-document.getElementById('p').addEventListener('keydown', e => { if (e.key==='Enter') doLogin(); });
-async function doLogin(){
-  const btn=document.getElementById('btn'), err=document.getElementById('err');
-  btn.disabled=true; err.textContent='';
-  try{
-    const r = await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:document.getElementById('u').value,password:document.getElementById('p').value})});
-    const d = await r.json();
-    if (d.ok) location.href='/'; else { err.textContent=d.error||'Login failed'; btn.disabled=false; }
-  } catch(e){ err.textContent='Network error'; btn.disabled=false; }
-}
-</script></body></html>`;
-
-const DATA_FILE       = process.env.DATA_FILE        || './printers.json';
-const ALERT_STATE_FILE = process.env.ALERT_STATE_FILE || './alert-state.json';
+const DATA_FILE        = process.env.DATA_FILE        || dataPath('printers.json');
+const ALERT_STATE_FILE = process.env.ALERT_STATE_FILE || dataPath('alert-state.json');
 const SCAN_DIR   = process.env.SCAN_DIR   || '/opt/scans';
-const UPLOAD_DIR = process.env.UPLOAD_DIR || '/tmp/printdash-uploads';
+const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(os.tmpdir(), 'printdash-uploads');
 
 [SCAN_DIR, UPLOAD_DIR].forEach(d => { try { fs.mkdirSync(d, { recursive: true }); } catch {} });
 
@@ -195,12 +294,12 @@ function loadPrinters() {
   return [];
 }
 function savePrinters() {
-  try { fs.writeFileSync(DATA_FILE, JSON.stringify(PRINTERS,null,2)); } catch {}
+  try { writeJson(DATA_FILE, PRINTERS); } catch {}
 }
 let PRINTERS = loadPrinters();
 
 // ── Settings (Telegram + discovery) ────────────────────────────────────────────
-const SETTINGS_FILE = process.env.SETTINGS_FILE || './settings.json';
+const SETTINGS_FILE = process.env.SETTINGS_FILE || dataPath('settings.json');
 const DEFAULT_SETTINGS = {
   telegram: { enabled:false, botToken:'', chatId:'', alertToner:true, tonerThreshold:20,
               alertOffline:true, alertJams:true, alertTrayEmpty:true, cooldownMinutes:240 },
@@ -210,7 +309,7 @@ function loadSettings() {
   try { if (fs.existsSync(SETTINGS_FILE)) return {...DEFAULT_SETTINGS, ...JSON.parse(fs.readFileSync(SETTINGS_FILE,'utf8'))}; } catch {}
   return {...DEFAULT_SETTINGS};
 }
-function saveSettings() { try { fs.writeFileSync(SETTINGS_FILE, JSON.stringify(SETTINGS,null,2)); } catch {} }
+function saveSettings() { try { writeJson(SETTINGS_FILE, SETTINGS); } catch {} }
 let SETTINGS = loadSettings();
 
 // ── Telegram ──────────────────────────────────────────────────────────────────
@@ -465,7 +564,7 @@ function parseAlerts(walk) {
 
 function pingHost(ip) {
   return new Promise(resolve => {
-    exec(`ping -c 1 -W 1 ${ip} 2>/dev/null`, err => resolve(!err));
+    execFile('ping', ['-c','1','-W','1', String(ip)], err => resolve(!err));
   });
 }
 
@@ -637,9 +736,29 @@ function listCupsPrinters() {
   });
 }
 
-function printFile(filePath, printerName, copies, duplex, colorMode) {
+// CUPS prints PDFs, images and plain text natively. Office documents need converting first;
+// that works when LibreOffice (soffice) is installed, which the Docker image includes.
+const OFFICE_EXT = /\.(docx?|odt|rtf|xlsx?|ods|pptx?|odp)$/i;
+let SOFFICE = null;
+execFile('soffice', ['--version'], { timeout:20000 }, err => { if (!err) SOFFICE = 'soffice'; });
+function convertToPdf(filePath) {
+  return new Promise((resolve, reject) => {
+    if (!SOFFICE) return reject(new Error('Word, Excel and PowerPoint files need LibreOffice on the server. Save the file as a PDF and print that instead.'));
+    const outDir = fs.mkdtempSync(path.join(UPLOAD_DIR, 'conv-'));
+    execFile(SOFFICE, ['--headless', '--norestore', '-env:UserInstallation=file://'+path.join(os.tmpdir(),'printdash-lo'),
+      '--convert-to', 'pdf', '--outdir', outDir, filePath], { timeout:120000 }, (err, _o, stderr) => {
+      const pdf = fs.readdirSync(outDir).find(f => f.toLowerCase().endsWith('.pdf'));
+      if (err || !pdf) { try { fs.rmSync(outDir,{recursive:true,force:true}); } catch {} return reject(new Error('Could not convert the document: '+((stderr||'').trim()||err?.message||'unknown error'))); }
+      resolve({ pdfPath: path.join(outDir, pdf), cleanupDir: outDir });
+    });
+  });
+}
+
+function printFile(filePath, printerName, copies, duplex, colorMode, title) {
   return new Promise((resolve,reject) => {
-    const args=['-d', printerName, '-n', String(copies||1)];
+    const n = Math.min(99, Math.max(1, parseInt(copies,10) || 1));
+    const args=['-d', printerName, '-n', String(n)];
+    if (title) args.push('-t', String(title).slice(0,120));
     if (duplex==='long') args.push('-o','sides=two-sided-long-edge');
     else if (duplex==='short') args.push('-o','sides=two-sided-short-edge');
     if (colorMode==='color') args.push('-o','print-color-mode=color');
@@ -924,13 +1043,18 @@ app.post('/api/print', upload.single('file'), async (req,res) => {
     try{fs.unlinkSync(req.file.path);}catch{}
     return res.status(403).json({error:'Not permitted to print to this printer'});
   }
+  let conv = null;
   try {
-    const result = await printFile(req.file.path, printer, copies||1, duplex||'none', color||'');
+    let toPrint = req.file.path;
+    if (OFFICE_EXT.test(req.file.originalname)) { conv = await convertToPdf(req.file.path); toPrint = conv.pdfPath; }
+    const result = await printFile(toPrint, printer, copies||1, duplex||'none', color||'', req.file.originalname);
+    if (result.jobId) rememberJobOwner(result.jobId, req.user.username);
     res.json({ok:true,...result});
   } catch(e) {
     res.status(500).json({error:e.message});
   } finally {
     try { fs.unlinkSync(req.file.path); } catch {}
+    if (conv) { try { fs.rmSync(conv.cleanupDir, {recursive:true, force:true}); } catch {} }
   }
 });
 
@@ -1026,6 +1150,9 @@ app.get('/api/cups/jobs/history', async (req,res) => {
   res.json({jobs});
 });
 app.post('/api/cups/jobs/:jobId/cancel', async (req,res) => {
+  // Regular users may only cancel jobs they sent themselves.
+  if (req.user.role !== 'admin' && jobOwners.get(req.params.jobId) !== req.user.username)
+    return res.status(403).json({error:'You can only cancel your own print jobs'});
   try { await cancelJob(req.params.jobId); res.json({ok:true}); }
   catch(e) { res.status(500).json({error:e.message}); }
 });
@@ -1045,1251 +1172,77 @@ app.post('/api/cups/printers/:name/default', async (req,res) => {
   catch(e) { res.status(500).json({error:e.message}); }
 });
 
-// ── (more routes appended below) ──────────────────────────────────────────────
-
-
-app.get('/', (_req,res) => res.send(HTML.replace('</head>', `<script>window.USER_ROLE=${JSON.stringify(_req.user.role)};window.USERNAME=${JSON.stringify(_req.user.username)};</script></head>`)));
-
-// ── HTML ──────────────────────────────────────────────────────────────────────
-const HTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<meta name="theme-color" content="#1e293b"/>
-<meta name="mobile-web-app-capable" content="yes"/>
-<meta name="apple-mobile-web-app-capable" content="yes"/>
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
-<meta name="apple-mobile-web-app-title" content="PrintDash"/>
-<link rel="manifest" href="/manifest.json"/>
-<title>PrintDash</title>
-<style>
-*{box-sizing:border-box;margin:0;padding:0}
-:root{
-  --bg:#0f172a;--surface:#1e293b;--surface2:#0f172a;--border:#334155;--border2:#1e3a5f;
-  --text:#e2e8f0;--muted:#64748b;--subtle:#94a3b8;
-  --blue:#3b82f6;--green:#22c55e;--red:#ef4444;--amber:#f59e0b;--orange:#f97316;
+// ── Simple mode: plain-language printer status ────────────────────────────────
+// Matches each CUPS queue to its SNMP-monitored printer by name (the same convention the
+// rest of PrintDash uses) and turns the raw state into one short sentence plus a hint.
+function describePrinter(queueName, cupsState) {
+  const snmpP = (cache.data||[]).find(p => p.name.toLowerCase() === queueName.toLowerCase());
+  const st = String(cupsState||'').toLowerCase();
+  const out = (level, title, hint) => ({ level, title, hint: hint||'' });
+  if (st.includes('disabled')) return out('bad', 'The printer is paused', 'Ask the person who set it up to turn it back on.');
+  if (snmpP && snmpP.online === false && !snmpP.snmpError)
+    return out('bad', 'The printer seems to be turned off', 'Check that it is plugged in and the power light is on.');
+  const alerts = (snmpP && snmpP.alerts) || [];
+  const has = re => alerts.some(a => re.test(a.desc||''));
+  if (has(/jam/i)) return out('bad', 'Paper is stuck in the printer', 'Gently open the printer and pull out any stuck paper.');
+  if (has(/cover|door|open/i)) return out('bad', 'A door on the printer is open', 'Close all the doors and lids on the printer.');
+  if (has(/paper out|out of paper|tray empty|no paper|load paper|paper empty|input tray/i))
+    return out('bad', 'The printer is out of paper', 'Put more paper in the paper tray.');
+  if (has(/(toner|ink|cartridge|supply).*(empty|replace|out)|marker supply empty/i))
+    return out('bad', 'The printer is out of ink', 'The ink or toner needs replacing.');
+  if (st.includes('printing') || (snmpP && snmpP.status === 'Printing')) return out('busy', 'The printer is busy printing', '');
+  const low = snmpP && (snmpP.toners||[]).some(t => !t.unknown && t.pct < ((SETTINGS.telegram&&SETTINGS.telegram.tonerThreshold)||20));
+  if (low) return out('ok', 'The printer is ready', 'Ink is getting low, but you can still print.');
+  return out('ok', 'The printer is ready', '');
 }
-body{font-family:'Segoe UI',system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
-.layout{display:flex;min-height:100vh}
-.sidebar{width:224px;background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;position:fixed;top:0;left:0;bottom:0;z-index:20;overflow-y:auto}
-.sidebar-logo{padding:18px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:10px;font-weight:700;font-size:1rem;color:#f1f5f9}
-.sidebar-logo svg{color:var(--blue);flex-shrink:0}
-.sidebar-nav{flex:1;padding:12px 8px;overflow-y:auto}
-.nav-section{font-size:.68rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);padding:10px 12px 4px;margin-top:4px}
-.nav-item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:8px;cursor:pointer;font-size:.84rem;color:var(--subtle);transition:all .15s;margin-bottom:2px;user-select:none}
-.nav-item:hover{background:rgba(255,255,255,.06);color:var(--text)}
-.nav-item.active{background:rgba(59,130,246,.15);color:var(--blue)}
-.nav-item svg{flex-shrink:0;opacity:.7}.nav-item.active svg{opacity:1}
-.nbadge{margin-left:auto;background:#ef444433;color:#f87171;border:1px solid #7f1d1d;border-radius:999px;padding:1px 7px;font-size:.7rem}
-.sidebar-footer{padding:12px;border-top:1px solid var(--border);font-size:.72rem;color:var(--muted)}
-.main{margin-left:224px;flex:1;display:flex;flex-direction:column}
-header{background:var(--surface);border-bottom:1px solid var(--border);padding:14px 24px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:10}
-.header-title{font-size:1.05rem;font-weight:700;color:#f1f5f9}
-.header-sub{font-size:.75rem;color:var(--muted);margin-top:1px}
-.hactions{display:flex;gap:8px;align-items:center}
-.content{padding:24px;max-width:1400px;margin:0 auto;width:100%}
-button{cursor:pointer;border:none;border-radius:8px;padding:8px 16px;font-size:.84rem;font-weight:600;transition:all .15s}
-.btn-primary{background:var(--blue);color:#fff}.btn-primary:hover{background:#2563eb}
-.btn-outline{background:transparent;color:var(--subtle);border:1px solid var(--border)}.btn-outline:hover{background:rgba(255,255,255,.05);color:var(--text)}
-.btn-sm{padding:5px 12px;font-size:.78rem}
-.btn-danger{background:var(--red);color:#fff}.btn-danger:hover{background:#dc2626}
-.data-table{width:100%;border-collapse:collapse;margin-top:8px}
-.data-table th{text-align:left;font-size:.72rem;text-transform:uppercase;color:var(--muted);padding:8px;border-bottom:1px solid var(--border)}
-.data-table td{padding:10px 8px;border-bottom:1px solid var(--border);font-size:.84rem}
-.chip{display:inline-block;padding:2px 10px;border-radius:999px;font-size:.74rem;font-weight:600}
-.btn-ghost{background:transparent;color:var(--subtle);padding:6px 10px}.btn-ghost:hover{color:var(--text)}
-.btn-green{background:#16a34a;color:#fff}.btn-green:hover{background:#15803d}
-.btn-amber{background:#b45309;color:#fff}.btn-amber:hover{background:#92400e}
-.stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:14px;margin-bottom:24px}
-.stat-card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px}
-.stat-label{font-size:.7rem;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:.05em}
-.stat-value{font-size:1.9rem;font-weight:700;color:#f1f5f9;line-height:1}
-.stat-value.green{color:var(--green)}.stat-value.red{color:var(--red)}.stat-value.amber{color:var(--amber)}.stat-value.blue{color:var(--blue)}
-.stat-sub{font-size:.7rem;color:var(--muted);margin-top:4px}
-.printer-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(400px,1fr));gap:20px}
-.pcard{background:var(--surface);border:1px solid var(--border);border-radius:14px;overflow:hidden;transition:border-color .2s}
-.pcard:hover{border-color:#475569}.pcard.offline{opacity:.65}
-.pcard-header{padding:16px 18px 12px;border-bottom:1px solid var(--border);display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
-.pcard-name{font-size:1rem;font-weight:700;color:#f1f5f9}
-.pcard-model{font-size:.74rem;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:230px}
-.pcard-badges{display:flex;gap:6px;align-items:center;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end}
-.badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:.7rem;font-weight:600;white-space:nowrap}
-.badge.idle{background:#0c4a6e33;color:#38bdf8;border:1px solid #0c4a6e}
-.badge.printing{background:#78350f33;color:#fbbf24;border:1px solid #78350f}
-.badge.online{background:#14532d33;color:#4ade80;border:1px solid #14532d}
-.badge.offline{background:#450a0a33;color:#f87171;border:1px solid #450a0a}
-.badge.warn{background:#78350f33;color:#fcd34d;border:1px solid #92400e}
-.dot{width:6px;height:6px;border-radius:50%;flex-shrink:0}
-.dot.on{background:#4ade80;animation:pulse 2s infinite}.dot.off{background:#ef4444}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
-.pcard-tabs{display:flex;border-bottom:1px solid var(--border);padding:0 18px;overflow-x:auto}
-.tab{padding:9px 13px;font-size:.76rem;font-weight:600;color:var(--muted);cursor:pointer;border-bottom:2px solid transparent;transition:all .15s;white-space:nowrap;flex-shrink:0}
-.tab:hover{color:var(--text)}.tab.active{color:var(--blue);border-bottom-color:var(--blue)}
-.pcard-body{padding:14px 18px}
-.tab-panel{display:none}.tab-panel.active{display:block}
-.toner-list,.tray-list{display:flex;flex-direction:column;gap:9px}
-.toner-row,.tray-row{}
-.toner-meta,.tray-meta{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
-.toner-name,.tray-name{font-size:.77rem;color:var(--subtle)}
-.toner-pct{font-size:.77rem;font-weight:600}.toner-pct.warn{color:var(--red)}
-.tray-stat{font-size:.77rem;color:var(--muted)}
-.track{height:9px;background:#0f172a;border-radius:999px;overflow:hidden;border:1px solid var(--border2)}
-.fill{height:100%;border-radius:999px;transition:width .6s ease}
-.fill.low{animation:blink 1.4s infinite}
-.fill.tray{background:var(--blue)}
-@keyframes blink{0%,100%{opacity:1}50%{opacity:.4}}
-.info-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.info-item{background:var(--surface2);border-radius:8px;padding:9px 12px}
-.info-label{font-size:.68rem;color:var(--muted);margin-bottom:3px;text-transform:uppercase;letter-spacing:.04em}
-.info-value{font-size:.8rem;color:var(--text);word-break:break-all;font-family:monospace}
-.alert-list{display:flex;flex-direction:column;gap:7px}
-.alert-item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:8px;font-size:.8rem}
-.alert-item.Critical{background:#450a0a33;border:1px solid #7f1d1d;color:#fca5a5}
-.alert-item.Warning{background:#78350f33;border:1px solid #92400e;color:#fcd34d}
-.alert-item.Informational{background:#0c4a6e33;border:1px solid #075985;color:#7dd3fc}
-.no-data{color:var(--muted);font-size:.8rem;padding:16px 0;text-align:center}
-.ok-icon{font-size:2rem;display:block;margin-bottom:8px}
-.pages-big{text-align:center;padding:12px 0}
-.pages-num{font-size:2.8rem;font-weight:700;color:#f1f5f9;line-height:1}
-.pages-label{font-size:.77rem;color:var(--muted);margin-top:4px}
-.mini-chart{display:flex;align-items:flex-end;gap:2px;height:50px;padding:0 2px;margin-top:12px}
-.mini-bar{flex:1;background:var(--blue);border-radius:2px 2px 0 0;opacity:.7;min-height:3px}
-.console-msg{background:var(--surface2);border:1px solid var(--border2);border-radius:8px;padding:9px 12px;font-size:.8rem;color:var(--amber);font-family:monospace}
-.pcard-footer{padding:10px 18px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center}
-.footer-ip{font-size:.72rem;color:var(--muted);font-family:monospace}
-.footer-actions{display:flex;gap:6px}
-
-/* Print panel */
-.print-panel{display:flex;flex-direction:column;gap:12px}
-.drop-zone{border:2px dashed var(--border);border-radius:10px;padding:24px;text-align:center;cursor:pointer;transition:border-color .2s;color:var(--muted);font-size:.84rem}
-.drop-zone:hover,.drop-zone.drag{border-color:var(--blue);color:var(--text)}
-.drop-zone input{display:none}
-.drop-zone .icon{font-size:2rem;margin-bottom:8px}
-.print-opts{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.field-sm label{display:block;font-size:.72rem;color:var(--muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em}
-.field-sm select,.field-sm input{width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:7px;padding:7px 10px;color:var(--text);font-size:.84rem;outline:none}
-.field-sm select:focus,.field-sm input:focus{border-color:var(--blue)}
-.print-status{padding:9px 12px;border-radius:8px;font-size:.8rem}
-.print-status.ok{background:#14532d33;color:#4ade80;border:1px solid #14532d}
-.print-status.err{background:#450a0a33;color:#fca5a5;border:1px solid #7f1d1d}
-
-/* Scan view */
-.scan-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
-.scan-table{width:100%;border-collapse:collapse}
-.scan-table th{text-align:left;font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding:8px 12px;border-bottom:1px solid var(--border)}
-.scan-table td{padding:10px 12px;border-bottom:1px solid var(--border);font-size:.83rem}
-.scan-table tr:hover td{background:rgba(255,255,255,.02)}
-.scan-name{font-weight:600;color:#f1f5f9;font-family:monospace;font-size:.8rem}
-.scan-size{color:var(--muted);white-space:nowrap}
-.scan-time{color:var(--muted);white-space:nowrap}
-.scan-actions{display:flex;gap:6px;justify-content:flex-end}
-.samba-box{background:var(--surface2);border:1px solid var(--border2);border-radius:10px;padding:16px;margin-bottom:20px}
-.samba-box h3{font-size:.84rem;font-weight:700;color:#f1f5f9;margin-bottom:8px}
-.samba-box p{font-size:.78rem;color:var(--muted);margin-bottom:10px}
-.code-block{background:#0a0f1a;border:1px solid var(--border);border-radius:7px;padding:10px 14px;font-family:monospace;font-size:.78rem;color:#7dd3fc;white-space:pre;overflow-x:auto}
-
-/* Jobs view */
-.jobs-list{display:flex;flex-direction:column;gap:8px}
-.job-item{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:12px 14px;font-size:.82rem;font-family:monospace;color:var(--subtle);display:flex;justify-content:space-between;align-items:center;gap:10px}
-.job-text{overflow-wrap:anywhere}
-.cups-printer-row{display:flex;justify-content:space-between;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 16px;margin-bottom:8px}
-.cups-printer-name{font-weight:700;color:#f1f5f9;font-size:.86rem}
-.cups-printer-state{font-size:.74rem;color:var(--muted);margin-top:2px}
-.cups-actions{display:flex;gap:6px}
-.default-star{color:var(--amber);margin-left:6px}
-.job-id{font-family:monospace;color:#f1f5f9}
-.job-time{color:var(--muted);white-space:nowrap}
-.badge.printing{animation:pulse 1.6s ease-in-out infinite}
-@keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}
-.section-title{font-size:.82rem;font-weight:700;color:#f1f5f9;text-transform:uppercase;letter-spacing:.04em;margin:22px 0 10px}
-.section-title:first-child{margin-top:0}
-
-/* Settings view */
-.settings-card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px;margin-bottom:20px;max-width:640px}
-.settings-card h3{font-size:.92rem;font-weight:700;color:#f1f5f9;margin-bottom:4px}
-.settings-card .desc{font-size:.78rem;color:var(--muted);margin-bottom:16px}
-.toggle-row{display:flex;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--border)}
-.toggle-row:last-child{border-bottom:none}
-.toggle-label{font-size:.83rem;color:var(--text)}
-.switch{position:relative;width:40px;height:22px;flex-shrink:0}
-.switch input{opacity:0;width:0;height:0}
-.slider{position:absolute;cursor:pointer;inset:0;background:#374151;border-radius:999px;transition:.2s}
-.slider:before{position:absolute;content:"";height:16px;width:16px;left:3px;bottom:3px;background:#fff;border-radius:50%;transition:.2s}
-input:checked + .slider{background:var(--blue)}
-input:checked + .slider:before{transform:translateX(18px)}
-.settings-status{margin-top:12px;padding:9px 12px;border-radius:8px;font-size:.8rem;display:none}
-.help-box{background:var(--surface2);border:1px solid var(--border2);border-radius:8px;padding:12px 14px;font-size:.78rem;color:var(--subtle);margin-top:14px;line-height:1.5}
-.help-box code{color:#7dd3fc}
-
-/* Discover view */
-.discover-row{display:flex;justify-content:space-between;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 16px;margin-bottom:8px;gap:12px}
-.discover-info{min-width:0}
-.discover-ip{font-weight:700;color:#f1f5f9;font-family:monospace;font-size:.84rem}
-.discover-descr{font-size:.76rem;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.discover-controls{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:16px}
-.discover-controls .field-sm{min-width:160px}
-
-#modal-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:100;align-items:center;justify-content:center}
-#modal-overlay.open{display:flex}
-.modal{background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px;width:100%;max-width:460px;max-height:90vh;overflow-y:auto}
-.modal h2{font-size:1.05rem;font-weight:700;margin-bottom:20px;color:#f1f5f9}
-.field{margin-bottom:13px}
-.field label{display:block;font-size:.75rem;color:var(--subtle);margin-bottom:5px;font-weight:600;text-transform:uppercase;letter-spacing:.04em}
-.field input,.field select{width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:8px;padding:9px 12px;color:var(--text);font-size:.88rem;outline:none}
-.field input:focus,.field select:focus{border-color:var(--blue)}
-.field-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.modal-footer{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}
-.empty{text-align:center;padding:60px 20px;color:var(--muted)}
-.spin{display:inline-block;width:16px;height:16px;border:2px solid var(--border);border-top-color:var(--blue);border-radius:50%;animation:spin .7s linear infinite;vertical-align:middle}
-@keyframes spin{to{transform:rotate(360deg)}}
-select option{background:var(--surface)}
-.hamburger{display:none;background:transparent;border:none;padding:6px;cursor:pointer;color:var(--text);margin-right:8px}
-.hamburger svg{display:block}
-.sidebar-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:19}
-@media(max-width:760px){
-  .main{margin-left:0}
-  .sidebar{transform:translateX(-224px);transition:transform .25s}
-  .sidebar.open{transform:translateX(0)}
-  .sidebar-overlay.open{display:block}
-  .printer-grid{grid-template-columns:1fr}
-  .info-grid{grid-template-columns:1fr}
-  .field-row{grid-template-columns:1fr}
-  .hamburger{display:flex;align-items:center}
-  .hactions .btn-outline{display:none}
-}
-</style>
-</head>
-<body>
-<div class="layout">
-<div class="sidebar-overlay" id="sidebar-overlay" onclick="closeSidebar()"></div>
-<nav class="sidebar">
-  <div class="sidebar-logo">
-    <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg>
-    PrintDash
-  </div>
-  <div class="sidebar-nav">
-    <div class="nav-section">Monitor</div>
-    <div class="nav-item active" onclick="showView('overview')" id="nav-overview">
-      <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>Overview
-    </div>
-    <div class="nav-item" onclick="showView('alerts')" id="nav-alerts">
-      <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>Alerts
-      <span id="alert-badge" class="nbadge" style="display:none"></span>
-    </div>
-    <div class="nav-item" onclick="showView('supplies')" id="nav-supplies">
-      <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>Supplies
-    </div>
-    <div class="nav-section">Actions</div>
-    <div class="nav-item" onclick="showView('print')" id="nav-print">
-      <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg>Print
-    </div>
-    <div class="nav-item" onclick="showView('scans')" id="nav-scans">
-      <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>Scans
-    </div>
-    <div class="nav-item" onclick="showView('jobs')" id="nav-jobs">
-      <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>Print Jobs
-    </div>
-    <div class="nav-section">Tools</div>
-    <div class="nav-item" onclick="showView('discover')" id="nav-discover">
-      <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>Discover Printers
-    </div>
-    <div class="nav-item" onclick="showView('settings')" id="nav-settings">
-      <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>Settings
-    </div>
-    <div class="nav-section">Manage</div>
-    <div class="nav-item" onclick="showView('users')" id="nav-users">
-      <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>Users
-    </div>
-    <div class="nav-item" onclick="openModal()">
-      <svg width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>Add Printer
-    </div>
-  </div>
-  <div class="sidebar-footer" id="sidebar-updated">Loading…</div>
-  <div id="pwa-install-btn" style="display:none;padding:8px 12px;cursor:pointer;align-items:center;gap:8px;font-size:.75rem;color:var(--blue);border-top:1px solid var(--border)" onclick="installPWA()">
-    📲 Install App
-  </div>
-  <div class="sidebar-footer" style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border)">
-    <span id="whoami" style="color:var(--subtle)"></span>
-    <a href="#" onclick="doLogout();return false" style="color:var(--blue)">Logout</a>
-  </div>
-  <div class="sidebar-footer" style="text-align:center;border-top:1px solid var(--border);color:var(--muted)">
-    coded by isuru
-  </div>
-</nav>
-
-<div class="main">
-  <header>
-    <div style="display:flex;align-items:center;min-width:0">
-      <button class="hamburger" onclick="toggleSidebar()" aria-label="Menu">
-        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-      </button>
-      <div>
-        <div class="header-title" id="view-title">Overview</div>
-        <div class="header-sub" id="view-sub">All printers</div>
-      </div>
-    </div>
-    <div class="hactions">
-      <button class="btn-outline btn-sm" onclick="doRefresh()" id="refresh-btn"><span id="refresh-icon">↻</span> Refresh</button>
-      <button class="btn-primary btn-sm" onclick="openModal()">+ Add Printer</button>
-    </div>
-  </header>
-  <div class="content" id="content"><div style="text-align:center;padding:40px;color:var(--muted)"><span class="spin"></span> Loading…</div></div>
-</div>
-</div>
-
-<!-- Modal -->
-<div id="modal-overlay">
-  <div class="modal">
-    <h2 id="modal-title">Add Printer</h2>
-    <input type="hidden" id="edit-id"/>
-    <div class="field-row">
-      <div class="field"><label>Name *</label><input id="f-name" placeholder="Canon-Floor2"/></div>
-      <div class="field"><label>IP Address *</label><input id="f-ip" placeholder="192.168.18.x"/></div>
-    </div>
-    <div class="field-row">
-      <div class="field"><label>Brand</label>
-        <select id="f-brand">
-          <option value="canon">Canon</option><option value="hp">HP</option>
-          <option value="brother">Brother</option><option value="epson">Epson</option>
-          <option value="ricoh">Ricoh</option><option value="xerox">Xerox</option>
-          <option value="generic">Other</option>
-        </select>
-      </div>
-      <div class="field"><label>SNMP Community</label><input id="f-community" value="public"/></div>
-    </div>
-    <div class="field"><label>Location / Department</label><input id="f-location" placeholder="Floor 2, HR Dept…"/></div>
-    <div class="toggle-row" style="padding:8px 0">
-      <span style="font-size:.82rem;color:var(--text)">Enable Telegram alerts for this printer</span>
-      <label class="switch"><input type="checkbox" id="f-alerts" checked><span class="slider"></span></label>
-    </div>
-    <div class="toggle-row" style="padding:8px 0">
-      <span style="font-size:.82rem;color:var(--text)">Also create CUPS print queue + SANE scan device (driverless IPP)</span>
-      <label class="switch"><input type="checkbox" id="f-autoprovision" checked><span class="slider"></span></label>
-    </div>
-    <div style="font-size:.72rem;color:var(--muted);margin-top:-4px">Requires the printer to support IPP Everywhere / eSCL. Runs <code>lpadmin</code> and updates airscan.conf on the server.</div>
-    <div class="modal-footer">
-      <button class="btn-outline" onclick="closeModal()">Cancel</button>
-      <button class="btn-primary" onclick="savePrinter()">Save</button>
-    </div>
-  </div>
-</div>
-
-<script>
-let state = {data:[], updatedAt:null};
-let currentView = 'overview';
-let cupsPrinters = [];
-let settingsCache = null;
-
-async function load(refresh=false) {
-  try {
-    const r = await fetch(refresh?'/api/printers/refresh':'/api/printers');
-    state = await r.json();
-    render();
-  } catch { document.getElementById('content').innerHTML='<div class="empty">⚠ Could not load data</div>'; }
-}
-
-async function doRefresh() {
-  const btn=document.getElementById('refresh-btn'), icon=document.getElementById('refresh-icon');
-  btn.disabled=true; icon.innerHTML='<span class="spin"></span>';
-  await load(true);
-  btn.disabled=false; icon.textContent='↻';
-}
-
-setInterval(()=>load(false), 3*60*1000);
-
-async function loadCupsPrinters() {
-  try { const r=await fetch('/api/cups/printers'); const d=await r.json(); cupsPrinters=d.printers||[]; }
-  catch { cupsPrinters=[]; }
-}
-
-const ADMIN_ONLY_VIEWS = ['overview','alerts','supplies','jobs','discover','settings','users'];
-function applyRoleUI() {
-  const isAdmin = window.USER_ROLE === 'admin';
-  document.getElementById('whoami').textContent = (window.USERNAME||'') + ' ('+(window.USER_ROLE||'')+')';
-  ADMIN_ONLY_VIEWS.forEach(v=>{
-    const el=document.getElementById('nav-'+v);
-    if (el) el.style.display = isAdmin ? '' : 'none';
-  });
-  document.querySelectorAll('.nav-section').forEach(s=>{
-    if (!isAdmin && (s.textContent==='Monitor'||s.textContent==='Tools'||s.textContent==='Manage')) s.style.display='none';
-  });
-  if (!isAdmin) {
-    document.querySelector('.hactions .btn-primary').style.display='none';
-    if (ADMIN_ONLY_VIEWS.includes(currentView)) currentView='print';
+const prettyName = n => String(n).replace(/[_-]+/g,' ').replace(/\s+/g,' ').trim();
+app.get('/api/simple/status', async (req,res) => {
+  const detail = await getCupsPrinterDetail();
+  let list = detail.printers || [];
+  const allowed = allowedPrinterObjs(req.user);
+  if (allowed) {
+    const names = new Set(allowed.map(p=>p.name.toLowerCase()));
+    list = list.filter(p => names.has(p.name.toLowerCase()));
   }
-}
-async function doLogout(){ await fetch('/api/logout',{method:'POST'}); location.href='/login'; }
-
-function toggleSidebar(){
-  document.querySelector('.sidebar').classList.toggle('open');
-  document.getElementById('sidebar-overlay').classList.toggle('open');
-}
-function closeSidebar(){
-  document.querySelector('.sidebar').classList.remove('open');
-  document.getElementById('sidebar-overlay').classList.remove('open');
-}
-
-function showView(v) {
-  if (window.USER_ROLE!=='admin' && ADMIN_ONLY_VIEWS.includes(v)) return;
-  if (v!=='jobs') stopJobsAutoRefresh();
-  currentView=v;
-  closeSidebar();
-  ['overview','alerts','supplies','print','scans','jobs','discover','settings','users'].forEach(id=>{
-    const el=document.getElementById('nav-'+id);
-    if (el) el.classList.toggle('active',id===v);
+  const pref = req.user.simplePrinter || '';
+  // A preferred printer, if set and still available, is the only one shown.
+  if (pref && list.some(p => p.name.toLowerCase() === pref.toLowerCase()))
+    list = list.filter(p => p.name.toLowerCase() === pref.toLowerCase());
+  res.json({
+    name: req.user.displayName || req.user.username,
+    officeSupported: !!SOFFICE,
+    printers: list.map(p => ({ name: p.name, label: prettyName(p.name), isDefault: p.name === detail.defaultPrinter, ...describePrinter(p.name, p.state) })),
   });
-  render();
+});
+
+// Remembers who sent each job so regular users can cancel their own prints.
+const jobOwners = new Map();
+function rememberJobOwner(jobId, username) {
+  jobOwners.set(jobId, username);
+  if (jobOwners.size > 500) jobOwners.delete(jobOwners.keys().next().value);
 }
 
-function render() {
-  updateSidebar();
-  if (currentView==='overview') renderOverview();
-  else if (currentView==='alerts') renderAlertsView();
-  else if (currentView==='supplies') renderSuppliesView();
-  else if (currentView==='print') renderPrintView();
-  else if (currentView==='scans') renderScansView();
-  else if (currentView==='jobs') renderJobsView();
-  else if (currentView==='discover') renderDiscoverView();
-  else if (currentView==='settings') renderSettingsView();
-  else if (currentView==='users') renderUsersView();
-}
-
-function updateSidebar() {
-  const printers=state.data||[];
-  const ac=printers.reduce((a,p)=>a+(p.alerts?p.alerts.filter(x=>x.severity==='Critical'||x.severity==='Warning').length:0),0);
-  const badge=document.getElementById('alert-badge');
-  badge.style.display=ac>0?'':'none'; badge.textContent=ac;
-  const upEl=document.getElementById('sidebar-updated');
-  if (upEl&&state.updatedAt) upEl.textContent='Updated '+new Date(state.updatedAt).toLocaleTimeString();
-}
-
-// ── Overview ──────────────────────────────────────────────────────────────────
-function renderOverview() {
-  document.getElementById('view-title').textContent='Overview';
-  document.getElementById('view-sub').textContent='All printers — status, toner, trays';
-  const printers=state.data||[];
-  const total=printers.length, online=printers.filter(p=>p.online).length;
-  const printing=printers.filter(p=>p.status==='Printing').length;
-  const lowToner=printers.filter(p=>p.toners&&p.toners.some(t=>t.pct<20&&!t.unknown)).length;
-  const alerts=printers.reduce((a,p)=>a+(p.alerts?p.alerts.length:0),0);
-  const stats=\`<div class="stats-grid">
-    <div class="stat-card"><div class="stat-label">Printers</div><div class="stat-value blue">\${total}</div></div>
-    <div class="stat-card"><div class="stat-label">Online</div><div class="stat-value green">\${online}</div><div class="stat-sub">\${total-online} offline</div></div>
-    <div class="stat-card"><div class="stat-label">Printing</div><div class="stat-value amber">\${printing}</div></div>
-    <div class="stat-card"><div class="stat-label">Low Toner</div><div class="stat-value \${lowToner>0?'red':''}">\${lowToner}</div></div>
-    <div class="stat-card"><div class="stat-label">Alerts</div><div class="stat-value \${alerts>0?'red':''}">\${alerts}</div></div>
-  </div>\`;
-  const cards=printers.length?printers.map(printerCard).join(''):'<div class="empty">No printers. Click <strong>Add Printer</strong> to start, or try <strong>Discover Printers</strong> in the sidebar.</div>';
-  document.getElementById('content').innerHTML=stats+'<div class="printer-grid">'+cards+'</div>';
-}
-
-function printerCard(p) {
-  const sc=!p.online?(p.snmpError?'warn':'offline'):p.status==='Printing'?'printing':'idle';
-  const alertBadge=(p.alerts&&p.alerts.length)?'<span class="badge warn">⚠ '+p.alerts.length+'</span>':'';
-  return \`<div class="pcard \${p.online?'':'offline'}" id="pcard-\${p.id}">
-    <div class="pcard-header">
-      <div style="min-width:0">
-        <div class="pcard-name">🖨 \${esc(p.name)}</div>
-        <div class="pcard-model">\${esc(p.model||p.ip)} · \${esc(p.location||'—')}</div>
-      </div>
-      <div class="pcard-badges">\${alertBadge}<span class="badge \${sc}"><span class="dot \${p.online?'on':'off'}"></span>\${p.status||'Offline'}</span></div>
-    </div>
-    <div class="pcard-tabs">
-      <div class="tab active" onclick="switchTab(\${p.id},'toner',this)">Toner</div>
-      <div class="tab" onclick="switchTab(\${p.id},'trays',this)">Trays</div>
-      <div class="tab" onclick="switchTab(\${p.id},'info',this)">Info</div>
-      <div class="tab" onclick="switchTab(\${p.id},'alerts',this)">Alerts\${p.alerts&&p.alerts.length?' ('+p.alerts.length+')':''}</div>
-      <div class="tab" onclick="switchTab(\${p.id},'pages',this)">Pages</div>
-      <div class="tab" onclick="switchTab(\${p.id},'printcard',this)">🖨 Print</div>
-    </div>
-    <div class="pcard-body">
-      <div class="tab-panel active" id="tp-\${p.id}-toner">\${tonerPanel(p)}</div>
-      <div class="tab-panel" id="tp-\${p.id}-trays">\${traysPanel(p)}</div>
-      <div class="tab-panel" id="tp-\${p.id}-info">\${infoPanel(p)}</div>
-      <div class="tab-panel" id="tp-\${p.id}-alerts">\${alertsPanel(p)}</div>
-      <div class="tab-panel" id="tp-\${p.id}-pages">\${pagesPanel(p)}</div>
-      <div class="tab-panel" id="tp-\${p.id}-printcard">\${printCardPanel(p)}</div>
-    </div>
-    <div class="pcard-footer">
-      <span class="footer-ip">\${p.ip} · \${(p.brand||'').toUpperCase()}</span>
-      <div class="footer-actions">
-        <button class="btn-ghost btn-sm" onclick="editPrinter(\${p.id})">✏</button>
-        <button class="btn-danger btn-sm" onclick="delPrinter(\${p.id})">✕</button>
-      </div>
-    </div>
-  </div>\`;
-}
-
-function switchTab(id,tab,el) {
-  const card=document.getElementById('pcard-'+id);
-  card.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
-  card.querySelectorAll('.tab-panel').forEach(t=>t.classList.remove('active'));
-  el.classList.add('active');
-  const panel=document.getElementById('tp-'+id+'-'+tab);
-  if (panel) panel.classList.add('active');
-  if (tab==='printcard') populatePrinterSelects(); // load CUPS list on demand
-}
-
-function tonerPanel(p) {
-  if (!p.online) return '<div class="no-data">Printer offline</div>';
-  if (!p.toners||!p.toners.length) return '<div class="no-data">No toner data — enable SNMP on printer</div>';
-  return '<div class="toner-list">'+p.toners.map(t=>{
-    const warn=t.pct<20&&!t.unknown;
-    return \`<div class="toner-row">
-      <div class="toner-meta"><span class="toner-name">\${esc(t.name)}</span><span class="toner-pct \${warn?'warn':''}">\${t.unknown?'OK':t.pct+'%'}</span></div>
-      <div class="track"><div class="fill \${warn?'low':''}" style="width:\${t.unknown?100:t.pct}%;background:\${t.color}"></div></div>
-    </div>\`}).join('')+'</div>';
-}
-
-function traysPanel(p) {
-  if (!p.online && !p.snmpError) return '<div class="no-data">Printer offline</div>';
-  if (!p.trays||!p.trays.length) return '<div class="no-data">No tray data available</div>';
-  return '<div class="tray-list">'+p.trays.map(t=>\`<div class="tray-row">
-    <div class="tray-meta"><span class="tray-name">\${esc(t.name)}</span><span class="tray-stat" style="\${t.unsupported?'color:var(--muted);font-style:italic':''}">\${t.unsupported?'Not reported by printer firmware':t.pct+'% · '+t.status}</span></div>
-    <div class="track"><div class="fill tray" style="width:\${t.unsupported?0:t.pct}%;opacity:\${t.unsupported?0.15:1}"></div></div>
-  </div>\`).join('')+'</div>';
-}
-
-function infoPanel(p) {
-  const items=[['IP',p.ip],['Model',p.model],['Serial',p.serial||'—'],['MAC',p.mac||'—'],
-    ['Uptime',p.uptime||'—'],['Memory',p.memKB?Math.round(p.memKB/1024)+'MB':'—'],
-    ['Location',p.location||'—'],['Brand',(p.brand||'—').toUpperCase()],
-    ['Community',p.community||'public'],['Checked',p.lastChecked?new Date(p.lastChecked).toLocaleTimeString():'—']];
-  const grid=items.map(([l,v])=>\`<div class="info-item"><div class="info-label">\${l}</div><div class="info-value">\${esc(String(v||'—'))}</div></div>\`).join('');
-  const con=p.console_msg?'<div style="margin-top:10px"><div class="info-label" style="font-size:.68rem;color:var(--muted);text-transform:uppercase;margin-bottom:5px">Console</div><div class="console-msg">'+esc(p.console_msg)+'</div></div>':'';
-  return '<div class="info-grid">'+grid+'</div>'+con;
-}
-
-function alertsPanel(p) {
-  if (!p.online) return '<div class="no-data">Printer offline</div>';
-  if (!p.alerts||!p.alerts.length) return '<div class="no-data"><span class="ok-icon">✅</span>No active alerts</div>';
-  return '<div class="alert-list">'+p.alerts.map(a=>\`<div class="alert-item \${a.severity}">
-    <span>\${a.severity==='Critical'?'🔴':a.severity==='Warning'?'🟡':'ℹ️'}</span>
-    <div><strong>\${a.severity}</strong> · \${esc(a.desc)}</div>
-  </div>\`).join('')+'</div>';
-}
-
-function pagesPanel(p) {
-  const hist=p.pageHistory||[];
-  let chart='';
-  if (hist.length>1) {
-    const vals=hist.map(h=>h.pages), maxV=Math.max(...vals), minV=Math.min(...vals), range=maxV-minV||1;
-    chart='<div class="mini-chart">'+vals.map(v=>{
-      const h=Math.max(4,Math.round(((v-minV)/range)*46));
-      return '<div class="mini-bar" style="height:'+h+'px" title="'+v+'"></div>';
-    }).join('')+'</div>';
-  }
-  return '<div class="pages-big"><div class="pages-num">'+(p.pages!=null?p.pages.toLocaleString():'—')+'</div><div class="pages-label">Total pages printed</div></div>'+chart;
-}
-
-function printCardPanel(p) {
-  const pid=p.id;
-  return \`<div class="print-panel" id="pp-\${pid}">
-    <div class="drop-zone" id="dz-\${pid}" onclick="document.getElementById('pf-\${pid}').click()" ondragover="dzDrag(event,'\${pid}')" ondragleave="dzLeave('\${pid}')" ondrop="dzDrop(event,'\${pid}')">
-      <input type="file" id="pf-\${pid}" accept=".pdf,.doc,.docx,.txt,.jpg,.png" onchange="dzFile('\${pid}',this.files[0])"/>
-      <div class="icon">📄</div>
-      <div id="dz-label-\${pid}">Drop file here or click to browse</div>
-      <div style="font-size:.72rem;margin-top:4px;color:var(--muted)">PDF, DOC, TXT, JPG, PNG</div>
-    </div>
-    <div class="print-opts">
-      <div class="field-sm"><label>CUPS Printer</label>
-        <select id="po-printer-\${pid}"><option value="">Loading…</option></select>
-      </div>
-      <div class="field-sm"><label>Copies</label>
-        <input type="number" id="po-copies-\${pid}" value="1" min="1" max="99"/>
-      </div>
-      <div class="field-sm"><label>Duplex</label>
-        <select id="po-duplex-\${pid}">
-          <option value="none">Single sided</option>
-          <option value="long">Double (long edge)</option>
-          <option value="short">Double (short edge)</option>
-        </select>
-      </div>
-      <div class="field-sm"><label>Color</label>
-        <select id="po-color-\${pid}">
-          <option value="">Printer default</option>
-          <option value="color">Color</option>
-          <option value="mono">Black &amp; White</option>
-        </select>
-      </div>
-    </div>
-    <button class="btn-primary" onclick="submitPrint('\${pid}')">🖨 Send to Printer</button>
-    <div id="pstatus-\${pid}" style="display:none" class="print-status ok"></div>
-  </div>\`;
-}
-
-// ── Print view ─────────────────────────────────────────────────────────────────
-function renderPrintView() {
-  document.getElementById('view-title').textContent='Print';
-  document.getElementById('view-sub').textContent='Send a file to any CUPS printer';
-  const html=\`<div style="max-width:520px">
-    <div class="print-panel" id="pp-main">
-      <div class="drop-zone" id="dz-main" onclick="document.getElementById('pf-main').click()" ondragover="dzDrag(event,'main')" ondragleave="dzLeave('main')" ondrop="dzDrop(event,'main')">
-        <input type="file" id="pf-main" accept=".pdf,.doc,.docx,.txt,.jpg,.png" onchange="dzFile('main',this.files[0])"/>
-        <div class="icon">📄</div>
-        <div id="dz-label-main">Drop file here or click to browse</div>
-        <div style="font-size:.72rem;margin-top:4px;color:var(--muted)">PDF, DOC, TXT, JPG, PNG — max 50MB</div>
-      </div>
-      <div class="print-opts">
-        <div class="field-sm"><label>Printer</label>
-          <select id="po-printer-main"><option value="">Loading…</option></select>
-        </div>
-        <div class="field-sm"><label>Copies</label>
-          <input type="number" id="po-copies-main" value="1" min="1" max="99"/>
-        </div>
-        <div class="field-sm"><label>Duplex</label>
-          <select id="po-duplex-main">
-            <option value="none">Single sided</option>
-            <option value="long">Double (long edge)</option>
-            <option value="short">Double (short edge)</option>
-          </select>
-        </div>
-        <div class="field-sm"><label>Color</label>
-          <select id="po-color-main">
-            <option value="">Printer default</option>
-            <option value="color">Color</option>
-            <option value="mono">Black &amp; White</option>
-          </select>
-        </div>
-      </div>
-      <button class="btn-primary" style="width:100%;padding:12px" onclick="submitPrint('main')">🖨 Send to Printer</button>
-      <div id="pstatus-main" style="display:none" class="print-status ok"></div>
-    </div>
-  </div>\`;
-  document.getElementById('content').innerHTML=html;
-  populatePrinterSelects();
-}
-
-// ── Scans view ────────────────────────────────────────────────────────────────
-async function renderScansView(forceRefresh) {
-  document.getElementById('view-title').textContent='Scans';
-  document.getElementById('view-sub').textContent='Files scanned to the server share folder';
-  document.getElementById('content').innerHTML='<div style="text-align:center;padding:40px;color:var(--muted)"><span class="spin"></span> Loading scans…</div>';
-  try {
-    const r=await fetch('/api/scans'); const d=await r.json();
-    const smbaConf=await fetch('/api/samba-config').then(x=>x.json());
-    const scans=d.scans||[];
-    let rows=scans.length?scans.map(s=>\`<tr>
-      <td><span class="scan-name">\${esc(s.name)}</span></td>
-      <td class="scan-size">\${fmtSize(s.size)}</td>
-      <td class="scan-time">\${new Date(s.mtime).toLocaleString()}</td>
-      <td><div class="scan-actions">
-        <a href="/api/scans/download/\${encodeURIComponent(s.name)}" class="btn-green btn-sm" style="text-decoration:none;display:inline-flex;align-items:center;gap:4px">⬇ Download</a>
-        <button class="btn-danger btn-sm" onclick="deleteScan('\${esc(s.name)}')">✕</button>
-      </div></td>
-    </tr>\`).join(''):'<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:30px">No scan files yet</td></tr>';
-    document.getElementById('content').innerHTML=\`
-      <div class="samba-box">
-        <h3>📁 Scan-to-Folder Setup</h3>
-        <p>Configure your Canon/HP printer's web UI to scan directly to this server. Add this to <code>/etc/samba/smb.conf</code> and run <code>systemctl restart smbd</code>:</p>
-        <div class="code-block">\${esc(smbaConf.config)}</div>
-        <div style="margin-top:10px;font-size:.78rem;color:var(--muted)">Then on the printer web UI: <strong>Scan → Scan to Folder → \\\\\\\\SERVER_IP\\\\scans</strong></div>
-        <div style="margin-top:6px;font-size:.78rem;color:var(--muted)">Scan folder on server: <code>\${esc(d.dir)}</code></div>
-      </div>
-      <div class="scan-header">
-        <div style="font-weight:700;color:#f1f5f9">\${scans.length} file\${scans.length!==1?'s':''} in scan folder</div>
-        <div style="display:flex;gap:8px">
-          <select id="scan-device" class="btn-outline btn-sm" style="cursor:pointer"></select>
-          <select id="scan-source" class="btn-outline btn-sm" style="cursor:pointer">
-            <option value="Flatbed">Flatbed (Glass)</option>
-            <option value="ADF">ADF Simplex</option>
-            <option value="ADF Duplex">ADF Duplex</option>
-          </select>
-          <button class="btn-primary btn-sm" id="scan-now-btn" onclick="triggerScanNow()">🖨 Scan Now</button>
-          <button class="btn-outline btn-sm" onclick="renderScansView(true)">↻ Refresh</button>
-        </div>
-      </div>
-      <div id="scan-now-status"></div>
-      <table class="scan-table">
-        <thead><tr><th>File Name</th><th>Size</th><th>Date</th><th style="text-align:right">Actions</th></tr></thead>
-        <tbody>\${rows}</tbody>
-      </table>\`;
-    const devs = await fetch('/api/scans/devices'+(forceRefresh?'?refresh=1':'')).then(x=>x.json()).then(x=>x.devices||[]).catch(()=>[]);
-    const devSel = document.getElementById('scan-device');
-    devSel.innerHTML = devs.length
-      ? devs.map(d=>'<option value="'+esc(d.id)+'">'+esc(d.label)+'</option>').join('')
-      : '<option value="">No scanners found</option>';
-  } catch { document.getElementById('content').innerHTML='<div class="empty">⚠ Could not load scans</div>'; }
-}
-
-async function deleteScan(name) {
-  if (!confirm('Delete '+name+'?')) return;
-  await fetch('/api/scans/'+encodeURIComponent(name),{method:'DELETE'});
-  renderScansView();
-}
-
-async function triggerScanNow() {
-  const device = document.getElementById('scan-device').value;
-  const source = document.getElementById('scan-source').value;
-  const btn = document.getElementById('scan-now-btn');
-  const status = document.getElementById('scan-now-status');
-  if (!device) { status.innerHTML = '<div style="margin-top:8px;color:var(--red);font-size:.8rem">⚠ No scanner selected</div>'; return; }
-  btn.disabled = true; btn.textContent = '⏳ Scanning…';
-  status.innerHTML = '<div style="margin-top:8px;color:var(--muted);font-size:.8rem">Scanning in progress, this can take up to a minute…</div>';
-  try {
-    const r = await fetch('/api/scans/trigger', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({device, source})});
-    const d = await r.json();
-    if (d.ok) { status.innerHTML = '<div style="margin-top:8px;color:var(--green);font-size:.8rem">✅ Saved '+esc(d.name)+'</div>'; renderScansView(); }
-    else status.innerHTML = '<div style="margin-top:8px;color:var(--red);font-size:.8rem">❌ '+esc(d.error)+'</div>';
-  } catch(e) {
-    status.innerHTML = '<div style="margin-top:8px;color:var(--red);font-size:.8rem">❌ '+esc(e.message)+'</div>';
-  } finally {
-    btn.disabled = false; btn.textContent = '🖨 Scan Now';
-  }
-}
-
-// ── Jobs view ─────────────────────────────────────────────────────────────────
-let jobsAutoTimer=null;
-function stopJobsAutoRefresh(){ if (jobsAutoTimer) { clearInterval(jobsAutoTimer); jobsAutoTimer=null; } }
-
-async function renderJobsView(silent) {
-  document.getElementById('view-title').textContent='Print Jobs';
-  document.getElementById('view-sub').textContent='CUPS printers, active queue, and history';
-  if (!silent) document.getElementById('content').innerHTML='<div style="text-align:center;padding:40px;color:var(--muted)"><span class="spin"></span></div>';
-  try {
-    const [detail,jobsD,histD]=await Promise.all([
-      fetch('/api/cups/printers/detail').then(x=>x.json()),
-      fetch('/api/cups/jobs').then(x=>x.json()),
-      fetch('/api/cups/jobs/history').then(x=>x.json()),
-    ]);
-    if (currentView!=='jobs') return; // user navigated away while this was loading
-    const printers=detail.printers||[], def=detail.defaultPrinter;
-    const printerRows=printers.length?printers.map(pr=>{
-      const st=pr.state.toLowerCase();
-      const badgeClass = st.includes('disabled') ? 'offline' : st.includes('printing') ? 'printing' : 'idle';
-      return \`<div class="cups-printer-row">
-      <div>
-        <div class="cups-printer-name">\${esc(pr.name)}\${pr.name===def?'<span class="default-star">★ default</span>':''}</div>
-        <div class="cups-printer-state"><span class="badge \${badgeClass}">\${esc(pr.state)}</span></div>
-      </div>
-      <div class="cups-actions">
-        \${st.includes('disabled')
-          ?'<button class="btn-green btn-sm" onclick="resumePrinter(\\''+esc(pr.name)+'\\')">▶ Resume</button>'
-          :'<button class="btn-amber btn-sm" onclick="pausePrinter(\\''+esc(pr.name)+'\\')">⏸ Pause</button>'}
-        \${pr.name!==def?'<button class="btn-outline btn-sm" onclick="setDefaultPrinter(\\''+esc(pr.name)+'\\')">Set Default</button>':''}
-      </div>
-    </div>\`;
-    }).join(''):'<div class="no-data">No CUPS printers configured yet — add one from Discover Printers.</div>';
-
-    const jobs=jobsD.jobs||[];
-    const printingCount=jobs.filter(j=>j.status==='printing').length;
-    const jobRows=jobs.length?\`<table class="data-table">
-      <thead><tr><th>Status</th><th>Job</th><th>Printer</th><th>Submitted by</th><th>Size</th><th>Time</th><th></th></tr></thead>
-      <tbody>\${jobs.map(j=>\`<tr>
-        <td>\${j.status==='printing'?'<span class="badge printing">🖨 Printing</span>':'<span class="badge idle">⏳ Queued</span>'}</td>
-        <td><span class="job-id">\${esc(j.id)}</span></td>
-        <td>\${esc(j.printer)}</td>
-        <td>\${esc(j.user)}</td>
-        <td>\${fmtSize(j.sizeBytes)}</td>
-        <td class="job-time">\${esc(j.submitted)}</td>
-        <td style="text-align:right"><button class="btn-danger btn-sm" onclick="cancelJob('\${esc(j.id)}')">✕ Cancel</button></td>
-      </tr>\`).join('')}</tbody>
-    </table>\`:'<div class="no-data" style="padding:24px 0;text-align:center"><span class="ok-icon">✅</span>Print queue is empty</div>';
-
-    const hist=histD.jobs||[];
-    const histRows=hist.length?\`<table class="data-table">
-      <thead><tr><th>Job</th><th>Printer</th><th>Submitted by</th><th>Size</th><th>Time</th></tr></thead>
-      <tbody>\${hist.slice(0,15).map(j=>\`<tr>
-        <td><span class="job-id">\${esc(j.id)}</span></td>
-        <td>\${esc(j.printer)}</td>
-        <td>\${esc(j.user)}</td>
-        <td>\${fmtSize(j.sizeBytes)}</td>
-        <td class="job-time">\${esc(j.submitted)}</td>
-      </tr>\`).join('')}</tbody>
-    </table>\`:'<div class="no-data">No completed jobs yet</div>';
-
-    document.getElementById('content').innerHTML=\`
-      <div class="section-title" style="display:flex;align-items:center;justify-content:space-between">
-        <span>CUPS Printers</span>
-      </div>
-      \${printerRows}
-      <div class="section-title" style="display:flex;align-items:center;justify-content:space-between">
-        <span>Active Queue (\${jobs.length}\${printingCount?', '+printingCount+' printing':''})</span>
-        <button class="btn-outline btn-sm" onclick="renderJobsView()">↻ Refresh</button>
-      </div>
-      \${jobRows}
-      <div class="section-title">Recent History</div>
-      \${histRows}
-    \`;
-
-    // Auto-refresh quietly while there's something happening in the queue, so
-    // job status moves from Queued → Printing without the user hitting Refresh.
-    stopJobsAutoRefresh();
-    if (jobs.length>0) jobsAutoTimer=setInterval(()=>{ if (currentView==='jobs') renderJobsView(true); else stopJobsAutoRefresh(); }, 5000);
-  } catch { if (!silent) document.getElementById('content').innerHTML='<div class="empty">⚠ Could not load jobs</div>'; }
-}
-
-async function cancelJob(jobId) {
-  await fetch('/api/cups/jobs/'+encodeURIComponent(jobId)+'/cancel',{method:'POST'});
-  renderJobsView();
-}
-async function pausePrinter(name) {
-  await fetch('/api/cups/printers/'+encodeURIComponent(name)+'/pause',{method:'POST'});
-  renderJobsView();
-}
-async function resumePrinter(name) {
-  await fetch('/api/cups/printers/'+encodeURIComponent(name)+'/resume',{method:'POST'});
-  renderJobsView();
-}
-async function setDefaultPrinter(name) {
-  await fetch('/api/cups/printers/'+encodeURIComponent(name)+'/default',{method:'POST'});
-  renderJobsView();
-}
-
-// ── Discover view ─────────────────────────────────────────────────────────────
-async function renderDiscoverView() {
-  document.getElementById('view-title').textContent='Discover Printers';
-  document.getElementById('view-sub').textContent='Find printers on your network automatically';
-  let guess='192.168.1.0/24';
-  try { const g=await fetch('/api/discover/subnet-guess').then(x=>x.json()); guess=g.cidr||guess; } catch {}
-  document.getElementById('content').innerHTML=\`
-    <div class="section-title">SNMP Scan (for monitoring — toner, trays, alerts)</div>
-    <div class="discover-controls">
-      <div class="field-sm"><label>Subnet (CIDR)</label><input id="disc-cidr" value="\${esc(guess)}"/></div>
-      <div class="field-sm"><label>SNMP Community</label><input id="disc-community" value="public"/></div>
-      <button class="btn-primary" onclick="runSnmpDiscover()">🔍 Scan Network</button>
-    </div>
-    <div id="snmp-results"><div class="no-data">Click "Scan Network" — this checks ~254 addresses, takes 10-30s.</div></div>
-
-    <div class="section-title">CUPS Network Discovery (for printing/scanning)</div>
-    <div class="discover-controls">
-      <button class="btn-primary" onclick="runCupsDiscover()">🔍 Scan via CUPS (lpinfo)</button>
-    </div>
-    <div id="cups-results"><div class="no-data">Finds printers via IPP/DNS-SD/network broadcast that CUPS can register directly.</div></div>
-  \`;
-}
-
-async function runSnmpDiscover() {
-  const cidr=document.getElementById('disc-cidr').value.trim();
-  const community=document.getElementById('disc-community').value.trim()||'public';
-  document.getElementById('snmp-results').innerHTML='<div style="text-align:center;padding:30px;color:var(--muted)"><span class="spin"></span> Scanning \${esc(cidr)}…</div>'.replace('\${esc(cidr)}',esc(cidr));
-  try {
-    const r=await fetch('/api/discover/snmp?cidr='+encodeURIComponent(cidr)+'&community='+encodeURIComponent(community));
-    const d=await r.json();
-    const results=d.results||[];
-    if (!results.length) { document.getElementById('snmp-results').innerHTML='<div class="no-data">No SNMP-responding devices found on '+esc(cidr)+'</div>'; return; }
-    document.getElementById('snmp-results').innerHTML=results.map(rr=>\`<div class="discover-row">
-      <div class="discover-info"><div class="discover-ip">\${esc(rr.ip)}</div><div class="discover-descr">\${esc(rr.descr)}</div></div>
-      \${rr.alreadyAdded?'<span class="badge online">✓ Added</span>':'<button class="btn-green btn-sm" onclick="addSnmpResult(\\''+esc(rr.ip)+'\\',\\''+esc(rr.descr).replace(/'/g,"&#39;")+'\\')">+ Add Printer</button>'}
-    </div>\`).join('');
-  } catch { document.getElementById('snmp-results').innerHTML='<div class="empty">⚠ Scan failed</div>'; }
-}
-
-async function addSnmpResult(ip, descr) {
-  const name=prompt('Printer name:', descr.substring(0,30)||ip)||ip;
-  const community=document.getElementById('disc-community').value.trim()||'public';
-  await fetch('/api/printers',{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({name, ip, brand:'generic', community})});
-  alert('Added! Check the Overview tab.');
-  runSnmpDiscover();
-}
-
-async function runCupsDiscover() {
-  document.getElementById('cups-results').innerHTML='<div style="text-align:center;padding:30px;color:var(--muted)"><span class="spin"></span> Asking CUPS…</div>';
-  try {
-    const r=await fetch('/api/cups/discover'); const d=await r.json();
-    const found=d.found||[];
-    if (!found.length) { document.getElementById('cups-results').innerHTML='<div class="no-data">CUPS found nothing. Printer may need to be on and IPP-capable.</div>'; return; }
-    document.getElementById('cups-results').innerHTML=found.map((f,i)=>\`<div class="discover-row">
-      <div class="discover-info"><div class="discover-ip">\${esc(f.kind)}</div><div class="discover-descr">\${esc(f.uri)}</div></div>
-      <button class="btn-green btn-sm" onclick="addCupsResult('\${esc(f.uri).replace(/'/g,"&#39;")}')">+ Add to CUPS</button>
-    </div>\`).join('');
-  } catch { document.getElementById('cups-results').innerHTML='<div class="empty">⚠ Scan failed</div>'; }
-}
-
-async function addCupsResult(uri) {
-  const name=prompt('CUPS printer name (letters/numbers/dashes only):','Printer'+Math.floor(Math.random()*1000));
-  if (!name) return;
-  try {
-    const r=await fetch('/api/cups/discover/add',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name,uri})});
-    const d=await r.json();
-    if (d.ok) { alert('Added to CUPS as "'+d.name+'". It will now appear in Print and Print Jobs.'); populatePrinterSelects(); }
-    else alert('Failed: '+(d.error||'unknown error'));
-  } catch(e) { alert('Failed: '+e.message); }
-}
-
-// ── Settings view ─────────────────────────────────────────────────────────────
-async function renderSettingsView() {
-  document.getElementById('view-title').textContent='Settings';
-  document.getElementById('view-sub').textContent='Telegram alerts & network defaults';
-  document.getElementById('content').innerHTML='<div style="text-align:center;padding:40px;color:var(--muted)"><span class="spin"></span></div>';
-  try { settingsCache = await fetch('/api/settings').then(x=>x.json()); } catch { settingsCache=null; }
-  const t = (settingsCache&&settingsCache.telegram) || {};
-  const n = (settingsCache&&settingsCache.network) || {};
-  document.getElementById('content').innerHTML=\`
-    <div class="settings-card">
-      <h3>📲 Telegram Alerts</h3>
-      <div class="desc">Get notified instantly when toner is low, a printer goes offline, or a jam is reported.</div>
-      <div class="toggle-row">
-        <span class="toggle-label">Enable Telegram alerts</span>
-        <label class="switch"><input type="checkbox" id="s-enabled" \${t.enabled?'checked':''}><span class="slider"></span></label>
-      </div>
-      <div class="field" style="margin-top:14px"><label>Bot Token</label><input id="s-token" placeholder="123456:ABC-DEF..." value="\${esc(t.botToken||'')}"/></div>
-      <div class="field"><label>Chat ID</label><input id="s-chatid" placeholder="-1001234567890 or your user id" value="\${esc(t.chatId||'')}"/></div>
-      <div class="field-row">
-        <div class="field"><label>Toner alert threshold (%)</label><input type="number" id="s-threshold" value="\${t.tonerThreshold!=null?t.tonerThreshold:20}" min="1" max="90"/></div>
-        <div class="field"><label>Re-alert cooldown (minutes)</label><input type="number" id="s-cooldown" value="\${t.cooldownMinutes!=null?t.cooldownMinutes:240}" min="5"/></div>
-      </div>
-      <div class="toggle-row"><span class="toggle-label">Alert on low toner</span><label class="switch"><input type="checkbox" id="s-toner" \${t.alertToner!==false?'checked':''}><span class="slider"></span></label></div>
-      <div class="toggle-row"><span class="toggle-label">Alert when printer goes offline</span><label class="switch"><input type="checkbox" id="s-offline" \${t.alertOffline!==false?'checked':''}><span class="slider"></span></label></div>
-      <div class="toggle-row"><span class="toggle-label">Alert on jams / cover open / service</span><label class="switch"><input type="checkbox" id="s-jams" \${t.alertJams!==false?'checked':''}><span class="slider"></span></label></div>
-      <div class="toggle-row"><span class="toggle-label">Alert when a paper tray is empty</span><label class="switch"><input type="checkbox" id="s-tray" \${t.alertTrayEmpty!==false?'checked':''}><span class="slider"></span></label></div>
-      <div style="display:flex;gap:10px;margin-top:16px">
-        <button class="btn-primary" onclick="saveTelegramSettings()">Save Settings</button>
-        <button class="btn-outline" onclick="testTelegram()">Send Test Message</button>
-      </div>
-      <div id="settings-status" class="settings-status"></div>
-      <div class="help-box">
-        <strong>How to set this up:</strong><br/>
-        1. In Telegram, message <code>@BotFather</code> → <code>/newbot</code> → copy the token it gives you.<br/>
-        2. Message your new bot once (anything), then open <code>https://api.telegram.org/bot&lt;TOKEN&gt;/getUpdates</code> in a browser — your Chat ID is the <code>chat.id</code> field. For a group, add the bot to the group first.<br/>
-        3. Paste both above, hit Save, then Send Test Message.
-      </div>
-    </div>
-
-    <div class="settings-card">
-      <h3>🌐 Network Discovery Default</h3>
-      <div class="desc">Used as the default subnet when scanning for printers.</div>
-      <div class="field"><label>Default Subnet (CIDR)</label><input id="s-subnet" placeholder="192.168.18.0/24" value="\${esc(n.scanSubnet||'')}"/></div>
-      <button class="btn-primary" onclick="saveNetworkSettings()">Save</button>
-    </div>
-  \`;
-}
-
-async function renderUsersView() {
-  document.getElementById('view-title').textContent='Users';
-  document.getElementById('view-sub').textContent='Manage admin & user accounts';
-  document.getElementById('content').innerHTML='<div style="text-align:center;padding:40px;color:var(--muted)"><span class="spin"></span></div>';
-  let users=[];
-  try { users = (await fetch('/api/users').then(x=>x.json())).users||[]; } catch {}
-  let printers=[];
-  try { printers = (await fetch('/api/printers').then(x=>x.json())).data||[]; } catch {}
-  const printerName = id => (printers.find(p=>p.id===id)||{}).name || ('#'+id);
-  const rows = users.map(u=>\`
-    <tr>
-      <td style="font-weight:600;color:#f1f5f9">\${esc(u.username)}</td>
-      <td><span class="chip" style="background:\${u.role==='admin'?'rgba(59,130,246,.15);color:var(--blue)':'rgba(148,163,184,.15);color:var(--subtle)'}">\${esc(u.role)}</span></td>
-      <td>\${u.role==='admin' ? '<span style="color:var(--muted)">All</span>' : (Array.isArray(u.printerAccess)&&u.printerAccess.length ? u.printerAccess.map(id=>\`<span class="chip" style="background:rgba(148,163,184,.15);color:var(--subtle);margin-right:4px">\${esc(printerName(id))}</span>\`).join('') : '<span style="color:var(--muted)">All</span>')}</td>
-      <td style="display:flex;gap:6px;flex-wrap:wrap">
-        <button class="btn-outline btn-sm" onclick="resetUserPassword('\${esc(u.username)}')">Reset Password</button>
-        <button class="btn-outline btn-sm" onclick="toggleUserRole('\${esc(u.username)}','\${u.role==='admin'?'user':'admin'}')">Make \${u.role==='admin'?'User':'Admin'}</button>
-        \${u.role==='user' ? \`<button class="btn-outline btn-sm" onclick="editUserPrinterAccess('\${esc(u.username)}')">Edit Printer Access</button>\` : ''}
-        <button class="btn-danger btn-sm" onclick="deleteUser('\${esc(u.username)}')">Delete</button>
-      </td>
-    </tr>\`).join('');
-  const printerCheckboxes = printers.map(p=>\`
-    <label style="display:flex;align-items:center;gap:6px;font-weight:400;margin:4px 0">
-      <input type="checkbox" class="nu-printer-cb" value="\${p.id}"/> \${esc(p.name)} <span style="color:var(--muted)">(\${esc(p.brand||'')})</span>
-    </label>\`).join('') || '<div style="color:var(--muted)">No printers configured yet</div>';
-  document.getElementById('content').innerHTML=\`
-    <div class="settings-card">
-      <h3>➕ Add User</h3>
-      <div class="field-row">
-        <div class="field"><label>Username</label><input id="nu-username" placeholder="jdoe"/></div>
-        <div class="field"><label>Password</label><input id="nu-password" type="password" placeholder="••••••••"/></div>
-      </div>
-      <div class="field" style="max-width:200px"><label>Role</label>
-        <select id="nu-role" onchange="document.getElementById('nu-printer-access').style.display=this.value==='user'?'block':'none'"><option value="user">User (Print + Scans only)</option><option value="admin">Admin (Full access)</option></select>
-      </div>
-      <div class="field" id="nu-printer-access">
-        <label>Restrict to printer(s) <span style="color:var(--muted);font-weight:400">— leave all unchecked to allow every printer</span></label>
-        \${printerCheckboxes}
-      </div>
-      <button class="btn-primary" onclick="addUser()">Create User</button>
-      <div id="users-status" class="settings-status"></div>
-    </div>
-    <div class="settings-card">
-      <h3>👥 Existing Users</h3>
-      <table class="data-table">
-        <thead><tr><th>Username</th><th>Role</th><th>Printer Access</th><th>Actions</th></tr></thead>
-        <tbody>\${rows || '<tr><td colspan="4" style="color:var(--muted)">No users</td></tr>'}</tbody>
-      </table>
-    </div>
-  \`;
-}
-
-function showUsersStatus(msg,type) {
-  const el=document.getElementById('users-status');
-  if (!el) return;
-  el.style.display=''; el.className='settings-status '+(type==='ok'?'print-status ok':'print-status err'); el.textContent=msg;
-}
-
-async function addUser() {
-  const username=document.getElementById('nu-username').value.trim();
-  const password=document.getElementById('nu-password').value;
-  const role=document.getElementById('nu-role').value;
-  const printerAccess=Array.from(document.querySelectorAll('.nu-printer-cb:checked')).map(cb=>Number(cb.value));
-  if (!username||!password) { showUsersStatus('Username and password required','err'); return; }
-  const r = await fetch('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password,role,printerAccess})});
-  const d = await r.json();
-  if (d.ok) { showUsersStatus('✅ User created','ok'); renderUsersView(); }
-  else showUsersStatus('❌ '+(d.error||'Failed'),'err');
-}
-
-async function toggleUserRole(username, newRole) {
-  await fetch('/api/users/'+encodeURIComponent(username), {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:newRole})});
-  renderUsersView();
-}
-
-async function editUserPrinterAccess(username) {
-  let printers=[];
-  try { printers = (await fetch('/api/printers').then(x=>x.json())).data||[]; } catch {}
-  if (!printers.length) { alert('No printers configured yet.'); return; }
-  const list = printers.map((p,i)=>\`\${i+1}. \${p.name}\`).join('\\n');
-  const input = prompt('Enter comma-separated numbers of printers this user may access:\\n'+list+'\\n\\n(Leave blank to allow ALL printers)');
-  if (input === null) return;
-  const nums = input.trim() ? input.split(',').map(s=>parseInt(s.trim(),10)).filter(n=>!isNaN(n)&&n>=1&&n<=printers.length) : [];
-  const printerAccess = nums.map(n=>printers[n-1].id);
-  const r = await fetch('/api/users/'+encodeURIComponent(username), {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({printerAccess})});
-  const d = await r.json();
-  if (d.ok) { showUsersStatus('✅ Printer access updated','ok'); renderUsersView(); }
-  else showUsersStatus('❌ '+(d.error||'Failed'),'err');
-}
-
-async function resetUserPassword(username) {
-  const pw = prompt('New password for '+username+':');
-  if (!pw) return;
-  const r = await fetch('/api/users/'+encodeURIComponent(username), {method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:pw})});
-  const d = await r.json();
-  showUsersStatus(d.ok?'✅ Password updated':'❌ '+(d.error||'Failed'), d.ok?'ok':'err');
-}
-
-async function deleteUser(username) {
-  if (!confirm('Delete user '+username+'?')) return;
-  const r = await fetch('/api/users/'+encodeURIComponent(username), {method:'DELETE'});
-  const d = await r.json();
-  if (d.ok) renderUsersView(); else showUsersStatus('❌ '+(d.error||'Failed'),'err');
-}
-
-function showSettingsStatus(msg,type) {
-  const el=document.getElementById('settings-status');
-  el.style.display=''; el.className='settings-status '+(type==='ok'?'print-status ok':'print-status err'); el.textContent=msg;
-}
-
-async function saveTelegramSettings() {
-  const body={telegram:{
-    enabled:document.getElementById('s-enabled').checked,
-    botToken:document.getElementById('s-token').value.trim(),
-    chatId:document.getElementById('s-chatid').value.trim(),
-    tonerThreshold:Number(document.getElementById('s-threshold').value)||20,
-    cooldownMinutes:Number(document.getElementById('s-cooldown').value)||240,
-    alertToner:document.getElementById('s-toner').checked,
-    alertOffline:document.getElementById('s-offline').checked,
-    alertJams:document.getElementById('s-jams').checked,
-    alertTrayEmpty:document.getElementById('s-tray').checked,
-  }};
-  try {
-    const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    if (r.ok) showSettingsStatus('✅ Settings saved','ok'); else showSettingsStatus('❌ Failed to save','err');
-  } catch(e) { showSettingsStatus('❌ '+e.message,'err'); }
-}
-
-async function saveNetworkSettings() {
-  const body={network:{scanSubnet:document.getElementById('s-subnet').value.trim()}};
-  await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  showSettingsStatus('✅ Network settings saved','ok');
-}
-
-async function testTelegram() {
-  const botToken=document.getElementById('s-token').value.trim();
-  const chatId=document.getElementById('s-chatid').value.trim();
-  if (!botToken||!chatId) return showSettingsStatus('⚠ Enter bot token and chat ID first','err');
-  showSettingsStatus('Sending…','ok');
-  try {
-    const r=await fetch('/api/settings/test-telegram',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({botToken,chatId})});
-    const d=await r.json();
-    if (d.ok) showSettingsStatus('✅ Test message sent — check Telegram','ok');
-    else showSettingsStatus('❌ '+(d.error||'Failed'),'err');
-  } catch(e) { showSettingsStatus('❌ '+e.message,'err'); }
-}
-
-// ── Alerts view ───────────────────────────────────────────────────────────────
-function renderAlertsView() {
-  document.getElementById('view-title').textContent='Alerts';
-  document.getElementById('view-sub').textContent='Active alerts across all printers';
-  const printers=state.data||[];
-  let html='';
-  printers.forEach(p=>{
-    (p.alerts||[]).forEach(a=>{
-      html+=\`<div class="alert-item \${a.severity}" style="margin-bottom:8px">
-        <span>\${a.severity==='Critical'?'🔴':a.severity==='Warning'?'🟡':'ℹ️'}</span>
-        <div><strong>\${esc(p.name)}</strong> · \${esc(a.desc)}</div>
-      </div>\`;
-    });
-  });
-  if (!html) html='<div class="no-data" style="padding:60px 20px;text-align:center"><span class="ok-icon">✅</span>No active alerts</div>';
-  document.getElementById('content').innerHTML=html;
-}
-
-// ── Supplies view ─────────────────────────────────────────────────────────────
-function renderSuppliesView() {
-  document.getElementById('view-title').textContent='Supplies';
-  document.getElementById('view-sub').textContent='Toner & ink — all printers';
-  const printers=state.data||[];
-  const html='<div class="printer-grid">'+printers.map(p=>\`<div class="pcard \${p.online?'':'offline'}">
-    <div class="pcard-header">
-      <div><div class="pcard-name">🖨 \${esc(p.name)}</div><div class="pcard-model">\${esc(p.model||p.ip)}</div></div>
-      <span class="badge \${p.online?'idle':'offline'}"><span class="dot \${p.online?'on':'off'}"></span>\${p.status||'Offline'}</span>
-    </div>
-    <div class="pcard-body">\${tonerPanel(p)}</div>
-  </div>\`).join('')+'</div>';
-  document.getElementById('content').innerHTML=html;
-}
-
-// ── Print helpers ─────────────────────────────────────────────────────────────
-let printFiles = {};
-
-function dzDrag(e,id){ e.preventDefault(); document.getElementById('dz-'+id).classList.add('drag'); }
-function dzLeave(id){ document.getElementById('dz-'+id).classList.remove('drag'); }
-function dzDrop(e,id){ e.preventDefault(); dzLeave(id); if(e.dataTransfer.files[0]) dzFile(id,e.dataTransfer.files[0]); }
-function dzFile(id,f){ if(!f)return; printFiles[id]=f; document.getElementById('dz-label-'+id).textContent='📎 '+f.name+' ('+fmtSize(f.size)+')'; }
-
-async function populatePrinterSelects() {
-  await loadCupsPrinters();
-  document.querySelectorAll('[id^="po-printer-"]').forEach(sel=>{
-    sel.innerHTML=cupsPrinters.length
-      ?cupsPrinters.map(p=>'<option value="'+esc(p)+'">'+esc(p)+'</option>').join('')
-      +'<option value="">-- manual entry --</option>'
-      :'<option value="">No CUPS printers found</option>';
-  });
-}
-
-let printPollTimers = {};
-
-async function submitPrint(id) {
-  const file=printFiles[id];
-  const printer=document.getElementById('po-printer-'+id)?.value;
-  const copies=document.getElementById('po-copies-'+id)?.value||'1';
-  const duplex=document.getElementById('po-duplex-'+id)?.value||'none';
-  const color=document.getElementById('po-color-'+id)?.value||'';
-  if (!file) { showPrintStatus(id,'⚠ Please select a file first','err'); return; }
-  if (!printer) { showPrintStatus(id,'⚠ Please select a printer','err'); return; }
-  if (printPollTimers[id]) { clearInterval(printPollTimers[id]); delete printPollTimers[id]; }
-  showPrintStatus(id,'<span class="spin"></span> Sending to printer…','ok');
-  const fd=new FormData();
-  fd.append('file',file); fd.append('printer',printer); fd.append('copies',copies); fd.append('duplex',duplex); fd.append('color',color);
-  try {
-    const r=await fetch('/api/print',{method:'POST',body:fd});
-    const d=await r.json();
-    if (d.ok) {
-      printFiles[id]=null;
-      document.getElementById('dz-label-'+id).textContent='Drop file here or click to browse';
-      if (d.jobId) trackPrintJob(id, d.jobId);
-      else showPrintStatus(id,'✅ Sent to printer','ok');
-    }
-    else showPrintStatus(id,'❌ Error: '+esc(d.error),'err');
-  } catch(e) { showPrintStatus(id,'❌ '+e.message,'err'); }
-}
-
-// Polls the job's status after submission so the user sees Queued → Printing → Completed
-// without having to click over to the Print Jobs page.
-function trackPrintJob(id, jobId) {
-  let ticks=0;
-  const poll = async () => {
-    ticks++;
-    try {
-      const r=await fetch('/api/cups/jobs/'+encodeURIComponent(jobId)+'/status');
-      const d=await r.json();
-      if (d.status==='printing') showPrintStatus(id,'<span class="spin"></span> Printing… Job '+esc(jobId),'ok');
-      else if (d.status==='queued') showPrintStatus(id,'<span class="spin"></span> Queued (job '+esc(jobId)+')','ok');
-      else if (d.status==='completed') { showPrintStatus(id,'✅ Printed! Job '+esc(jobId),'ok'); stopTrackingPrintJob(id); }
-      else { showPrintStatus(id,'✅ Sent! Job '+esc(jobId),'ok'); stopTrackingPrintJob(id); }
-    } catch { /* keep polling silently on transient errors */ }
-    if (ticks>=40) stopTrackingPrintJob(id); // stop after ~2 minutes
-  };
-  poll();
-  printPollTimers[id]=setInterval(poll, 3000);
-}
-function stopTrackingPrintJob(id) {
-  if (printPollTimers[id]) { clearInterval(printPollTimers[id]); delete printPollTimers[id]; }
-}
-
-function showPrintStatus(id,msg,type) {
-  const el=document.getElementById('pstatus-'+id);
-  if (!el) return;
-  el.style.display=''; el.className='print-status '+type; el.innerHTML=msg;
-}
-
-// ── CRUD ──────────────────────────────────────────────────────────────────────
-function openModal(id) {
-  document.getElementById('modal-title').textContent=id?'Edit Printer':'Add Printer';
-  document.getElementById('edit-id').value=id||'';
-  if (id) {
-    const p=state.data.find(x=>x.id===id);
-    if (p) { document.getElementById('f-name').value=p.name||''; document.getElementById('f-ip').value=p.ip||'';
-      document.getElementById('f-brand').value=p.brand||'generic'; document.getElementById('f-community').value=p.community||'public';
-      document.getElementById('f-location').value=p.location||''; }
-    document.getElementById('f-autoprovision').checked=false;
-  } else {
-    ['f-name','f-ip','f-location'].forEach(id=>document.getElementById(id).value='');
-    document.getElementById('f-brand').value='canon'; document.getElementById('f-community').value='public';
-    document.getElementById('f-autoprovision').checked=true;
-  }
-  document.getElementById('modal-overlay').classList.add('open');
-}
-function closeModal(){ document.getElementById('modal-overlay').classList.remove('open'); }
-document.getElementById('modal-overlay').addEventListener('click',e=>{if(e.target===e.currentTarget)closeModal();});
-
-async function savePrinter() {
-  const name=document.getElementById('f-name').value.trim(), ip=document.getElementById('f-ip').value.trim();
-  if (!name||!ip) return alert('Name and IP are required');
-  const body={name,ip,brand:document.getElementById('f-brand').value,community:document.getElementById('f-community').value.trim()||'public',location:document.getElementById('f-location').value.trim(),alertsEnabled:document.getElementById('f-alerts').checked,autoProvision:document.getElementById('f-autoprovision').checked};
-  const editId=document.getElementById('edit-id').value;
-  const r = await fetch(editId?'/api/printers/'+editId:'/api/printers',{method:editId?'PUT':'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  const d = await r.json().catch(()=>({}));
-  closeModal(); await load(false);
-  if (body.autoProvision && d.provision) {
-    const {cups, scan} = d.provision;
-    const lines = [];
-    lines.push(cups.ok ? '✅ CUPS queue created (' + name + ')' : '❌ CUPS: ' + cups.error);
-    lines.push(scan.ok ? '✅ SANE/airscan entry added' : '❌ SANE: ' + scan.error);
-    if (!cups.ok || !scan.ok) alert(lines.join('\\n') + '\\n\\nNote: the CUPS/SANE queue name must exactly match "' + name + '" for Print/Scan filtering to work.');
-  }
-}
-
-async function togglePrinterAlerts(id, enable) {
-  await fetch('/api/printers/'+id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({alertsEnabled:enable})});
-  load();
-}
-async function delPrinter(id){ if(!confirm('Remove printer?'))return; await fetch('/api/printers/'+id,{method:'DELETE'}); load(); }
-function editPrinter(id){ openModal(id); }
-
-function fmtSize(b){ if(b<1024)return b+'B'; if(b<1024*1024)return Math.round(b/1024)+'KB'; return (b/1024/1024).toFixed(1)+'MB'; }
-function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
-
-applyRoleUI();
-if (window.USER_ROLE!=='admin') { currentView='print'; }
-load();
-loadCupsPrinters();
-// PWA service worker + install prompt
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
-let _deferredInstall=null;
-window.addEventListener('beforeinstallprompt',e=>{ e.preventDefault(); _deferredInstall=e; document.getElementById('pwa-install-btn').style.display='flex'; });
-async function installPWA(){ if(!_deferredInstall)return; _deferredInstall.prompt(); const r=await _deferredInstall.userChoice; if(r.outcome==='accepted') document.getElementById('pwa-install-btn').style.display='none'; _deferredInstall=null; }
-</script>
-</body>
-</html>`;
 
 // ── PWA manifest + service worker ────────────────────────────────────────────
 app.get('/manifest.json', (_req,res) => {
   res.json({
     name:'PrintDash', short_name:'PrintDash', start_url:'/',
-    display:'standalone', background_color:'#0f172a', theme_color:'#1e293b',
-    description:'Printer monitoring dashboard',
-    icons:[
-      {src:'data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2216%22 fill=%22%231e293b%22/><text y=%22.9em%22 font-size=%2280%22>🖨</text></svg>',sizes:'any',type:'image/svg+xml'}
-    ]
+    display:'standalone', background_color:'#f6f7f9', theme_color:'#4f46e5',
+    description:'Print, scan and keep an eye on your printers',
+    icons:[ {src:'/assets/icon.svg', sizes:'any', type:'image/svg+xml', purpose:'any maskable'} ]
   });
 });
 app.get('/sw.js', (_req,res) => {
   res.setHeader('Content-Type','application/javascript');
   res.send(`
-const CACHE='printdash-v1';
-const OFFLINE=['/'];
-self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(OFFLINE))));
+// Only static assets are cached; pages and API calls always go to the network
+// (a page cache could show one user's screen to another on a shared device).
+const CACHE='printdash-v2';
+self.addEventListener('install',()=>self.skipWaiting());
+self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k))))));
 self.addEventListener('fetch',e=>{
   if(e.request.method!=='GET')return;
+  if(!new URL(e.request.url).pathname.startsWith('/assets/'))return;
   e.respondWith(fetch(e.request).then(r=>{
     const clone=r.clone();
     caches.open(CACHE).then(c=>c.put(e.request,clone));
@@ -2301,7 +1254,8 @@ self.addEventListener('fetch',e=>{
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log('=======================================');
-  console.log('  PrintDash v4 -> http://0.0.0.0:'+PORT);
+  console.log('  PrintDash v5 -> http://0.0.0.0:'+PORT);
+  console.log('  Data folder  -> '+path.resolve(DATA_DIR));
   console.log('  Scan folder  -> '+SCAN_DIR);
   console.log('  Upload dir   -> '+UPLOAD_DIR);
   console.log('  Telegram     -> '+(SETTINGS.telegram.enabled?'enabled':'disabled (configure in Settings tab)'));

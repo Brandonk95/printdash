@@ -1,7 +1,7 @@
 {
   "name": "printdash",
-  "version": "4.0.0",
-  "description": "Full Printer Management Dashboard with Telegram Alerts",
+  "version": "5.0.0",
+  "description": "Self-hosted printer dashboard with a simple print mode, Docker/CasaOS support and Telegram alerts",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
@@ -9,6 +9,10 @@
   "dependencies": {
     "express": "^4.18.2",
     "multer": "^1.4.5-lts.1",
-    "net-snmp": "^3.11.1"
+    "net-snmp": "^3.11.1",
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }

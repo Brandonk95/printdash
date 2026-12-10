@@ -1,0 +1,77 @@
+# PrintDash for CasaOS
+#
+# 1. Pushing to github.com/Brandonk95/printdash runs the "Docker image" GitHub Action, which
+#    publishes ghcr.io/brandonk95/printdash:latest. Make the package public once
+#    (GitHub → your profile → Packages → printdash → Package settings → Change visibility).
+# 2. In CasaOS: App Store → "+" (Custom Install) → Import → paste this file → Install.
+#
+# Default login: admin / the ADMIN_PASSWORD below. Change it after first sign-in.
+name: printdash
+
+services:
+  printdash:
+    image: ghcr.io/brandonk95/printdash:latest
+    container_name: printdash
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      TZ: America/New_York
+      PORT: "3003"
+      ADMIN_PASSWORD: admin123
+      PUBLIC_URL: ""
+    volumes:
+      - type: bind
+        source: /DATA/AppData/printdash/data
+        target: /data
+      - type: bind
+        source: /DATA/AppData/printdash/cups
+        target: /etc/cups
+      - type: bind
+        source: /DATA/Documents/Scans
+        target: /scans
+    x-casaos:
+      envs:
+        - container: TZ
+          description:
+            en_us: Your timezone, e.g. America/New_York
+        - container: PORT
+          description:
+            en_us: Port the PrintDash web page listens on
+        - container: ADMIN_PASSWORD
+          description:
+            en_us: Password for the first admin account (only used on first start)
+        - container: PUBLIC_URL
+          description:
+            en_us: "Optional: the address family members use, e.g. http://192.168.1.10:3003 (used in sign-in links)"
+      volumes:
+        - container: /data
+          description:
+            en_us: Users, printers, settings and scanner config
+        - container: /etc/cups
+          description:
+            en_us: Print queues (CUPS)
+        - container: /scans
+          description:
+            en_us: Scanned documents
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: printdash
+  author: PrintDash
+  developer: PrintDash
+  category: Utilities
+  icon: https://raw.githubusercontent.com/brandonk95/printdash/main/public/assets/icon.svg
+  tagline:
+    en_us: Easy printing for the whole family
+  description:
+    en_us: >-
+      Print from any phone or computer, scan documents, and keep an eye on toner,
+      paper and printer problems. Includes a simple mode with huge buttons for
+      people who find printers confusing.
+  title:
+    en_us: PrintDash
+  index: /
+  port_map: "3003"
+  scheme: http

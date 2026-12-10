@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+data
+scans
+users.json
+printers.json
+settings.json
+sessions.json
+alert-state.json
+*.tmp
+*.md
+docker-compose*.yml
+casaos

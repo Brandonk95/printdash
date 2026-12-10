@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
+<meta name="theme-color" content="#f7f5f0"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-title" content="Print"/>
+<link rel="manifest" href="/manifest.json"/>
+<link rel="icon" href="/assets/icon.svg" type="image/svg+xml"/>
+<link rel="apple-touch-icon" href="/assets/icon.svg"/>
+<title>Print</title>
+<style>
+/* Simple mode: one job per screen, very large text and buttons, strong contrast, plain words. */
+:root {
+  --bg: #f7f5f0; --card: #ffffff; --text: #111111; --text-2: #3d3d3d; --line: #d9d5cc;
+  --go: #0f7a3d; --go-dark: #0b5e2f; --go-soft: #e3f4e9;
+  --blue: #1f4fd1; --blue-soft: #e6edff;
+  --warn: #9a4a00; --warn-soft: #fff1dc;
+  --bad: #b3261e; --bad-soft: #fde7e5;
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+html { font-size: 20px; -webkit-text-size-adjust: 100%; }
+body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font-family: var(--font); line-height: 1.45; -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; }
+main { max-width: 660px; margin: 0 auto; padding: max(24px, env(safe-area-inset-top)) 20px max(32px, env(safe-area-inset-bottom)); min-height: 100vh; display: flex; flex-direction: column; }
+h1 { font-size: 2rem; line-height: 1.15; margin: 0 0 6px; letter-spacing: -.02em; }
+h2 { font-size: 1.6rem; line-height: 1.2; margin: 0 0 14px; letter-spacing: -.01em; }
+p { margin: 0; }
+.lead { font-size: 1.1rem; color: var(--text-2); }
+svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+.screen { display: none; flex-direction: column; gap: 22px; flex: 1; animation: in .25s ease-out; }
+.screen.on { display: flex; }
+@keyframes in { from { opacity: 0; transform: translateY(10px); } }
+
+/* Printer status banner */
+.status { display: flex; gap: 16px; align-items: center; padding: 20px; border-radius: 22px; background: var(--card); border: 2px solid var(--line); }
+.status .dot { width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center; font-size: 32px; flex-shrink: 0; }
+.status.ok .dot { background: var(--go-soft); color: var(--go); }
+.status.busy .dot { background: var(--blue-soft); color: var(--blue); }
+.status.bad { border-color: #e9b3ae; background: var(--bad-soft); }
+.status.bad .dot { background: #fff; color: var(--bad); }
+.status.loading .dot { background: #eee; color: #777; }
+.status .t { font-size: 1.25rem; font-weight: 700; line-height: 1.25; }
+.status .h { font-size: 1rem; color: var(--text-2); margin-top: 2px; }
+
+/* Buttons */
+.big {
+  display: flex; align-items: center; justify-content: center; gap: 16px; width: 100%;
+  min-height: 112px; padding: 20px 24px; border-radius: 26px; border: 0; cursor: pointer;
+  font: 800 1.6rem/1.15 var(--font); letter-spacing: -.01em; color: #fff; background: var(--go);
+  box-shadow: 0 6px 0 var(--go-dark), 0 14px 28px -10px rgba(15,122,61,.55);
+  transition: transform .06s, box-shadow .06s; touch-action: manipulation; text-align: center;
+}
+.big svg { font-size: 2.2rem; stroke-width: 2.4; }
+.big:active { transform: translateY(5px); box-shadow: 0 1px 0 var(--go-dark), 0 6px 16px -8px rgba(15,122,61,.55); }
+.big:disabled { opacity: .6; cursor: default; }
+.big.blue { background: var(--blue); box-shadow: 0 6px 0 #173b9e, 0 14px 28px -10px rgba(31,79,209,.5); }
+.big.blue:active { box-shadow: 0 1px 0 #173b9e; }
+.plain {
+  display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 72px;
+  padding: 14px 20px; border-radius: 20px; border: 2px solid var(--line); background: var(--card);
+  font: 700 1.15rem var(--font); color: var(--text); cursor: pointer; touch-action: manipulation;
+}
+.plain svg { font-size: 1.5rem; }
+.plain:active { background: #efece5; }
+.plain.danger { color: var(--bad); border-color: #e9b3ae; }
+.big:focus-visible, .plain:focus-visible, .pick:focus-visible, .step:focus-visible { outline: 4px solid #1f4fd1; outline-offset: 4px; }
+.how { display: flex; flex-direction: column; gap: 10px; padding: 4px 6px; color: var(--text-2); font-size: 1.05rem; }
+.how div { display: flex; gap: 12px; align-items: center; }
+.how b { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #e9e5dc; color: var(--text); font-size: 1rem; flex-shrink: 0; }
+
+/* File preview */
+.file { display: flex; gap: 18px; align-items: center; padding: 18px; border-radius: 22px; background: var(--card); border: 2px solid var(--line); }
+.thumb { width: 104px; height: 104px; border-radius: 14px; background: #eee center/cover no-repeat; flex-shrink: 0; display: grid; place-items: center; color: var(--blue); font-size: 54px; border: 1px solid var(--line); }
+.thumb.doc { background: var(--blue-soft); }
+.fname { font-size: 1.2rem; font-weight: 700; word-break: break-word; line-height: 1.25; }
+.fsub { color: var(--text-2); font-size: 1rem; margin-top: 4px; }
+
+/* Copies */
+.box { background: var(--card); border: 2px solid var(--line); border-radius: 22px; padding: 18px 20px; }
+.box-label { font-size: 1.2rem; font-weight: 700; margin-bottom: 12px; }
+.copies { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.step { width: 88px; height: 88px; border-radius: 50%; border: 3px solid var(--text); background: #fff; color: var(--text); font-size: 2.6rem; cursor: pointer; display: grid; place-items: center; touch-action: manipulation; }
+.step:active { background: #efece5; }
+.step:disabled { opacity: .3; }
+.count { font-size: 3.4rem; font-weight: 800; min-width: 2ch; text-align: center; line-height: 1; font-variant-numeric: tabular-nums; }
+.count small { display: block; font-size: 1rem; font-weight: 600; color: var(--text-2); margin-top: 6px; }
+
+/* Printer picker */
+.picks { display: flex; flex-direction: column; gap: 12px; }
+.pick { display: flex; align-items: center; gap: 16px; width: 100%; padding: 18px 20px; min-height: 84px; border-radius: 20px; background: #fff; border: 3px solid var(--line); cursor: pointer; text-align: left; font: inherit; color: inherit; touch-action: manipulation; }
+.pick .ic { font-size: 2rem; color: var(--text-2); }
+.pick .pn { font-size: 1.2rem; font-weight: 700; }
+.pick .ps { font-size: .95rem; color: var(--text-2); }
+.pick .ps.bad { color: var(--bad); font-weight: 600; }
+.pick .tick { margin-left: auto; width: 40px; height: 40px; border-radius: 50%; border: 3px solid var(--line); display: grid; place-items: center; color: transparent; font-size: 24px; flex-shrink: 0; }
+.pick[aria-checked="true"] { border-color: var(--go); background: var(--go-soft); }
+.pick[aria-checked="true"] .tick { background: var(--go); border-color: var(--go); color: #fff; }
+
+/* Progress / result */
+.center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 18px; padding: 20px 0; }
+.ring { width: 150px; height: 150px; border-radius: 50%; display: grid; place-items: center; font-size: 84px; }
+.ring.go { background: var(--go-soft); color: var(--go); animation: pop .4s cubic-bezier(.2,1.4,.4,1); }
+.ring.bad { background: var(--warn-soft); color: var(--warn); }
+@keyframes pop { from { transform: scale(.6); opacity: 0; } }
+.printer-anim { width: 160px; height: 150px; position: relative; color: var(--blue); }
+.printer-anim svg { width: 160px; height: 150px; stroke-width: 1.6; }
+.printer-anim .sheet { position: absolute; left: 50px; width: 60px; height: 40px; top: 92px; background: #fff; border: 3px solid var(--blue); border-top: 0; border-radius: 0 0 6px 6px; animation: feed 1.6s ease-in-out infinite; }
+@keyframes feed { 0% { height: 0; } 70%,100% { height: 52px; } }
+.msg { font-size: 1.15rem; color: var(--text-2); max-width: 30ch; }
+.err-detail { font-size: .85rem; color: #777; max-width: 40ch; word-break: break-word; }
+.footer { margin-top: auto; padding-top: 28px; text-align: center; font-size: .85rem; color: #6b6b6b; }
+/* Keeps the Print button on screen even when the printer list pushes it down. */
+.sticky-go { position: sticky; bottom: max(12px, env(safe-area-inset-bottom)); z-index: 5; padding-top: 10px; background: linear-gradient(to bottom, rgba(247,245,240,0), var(--bg) 30%); }
+.preview-bar { background: #1f2937; color: #fff; font: 600 15px var(--font); padding: 10px 16px; display: none; align-items: center; justify-content: center; gap: 12px; }
+.preview-bar a { color: #c7d2fe; }
+@media (max-width: 420px) {
+  html { font-size: 18px; }
+  .step { width: 76px; height: 76px; }
+  .thumb { width: 84px; height: 84px; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="preview-bar" id="preview-bar">You're previewing simple mode. <a href="/">Back to the dashboard</a></div>
+<main>
+  <!-- 1. Home -->
+  <section class="screen" id="s-home" aria-labelledby="hello">
+    <div>
+      <h1 id="hello">Hello!</h1>
+      <p class="lead">What would you like to print?</p>
+    </div>
+    <div class="status loading" id="status" role="status" aria-live="polite">
+      <div class="dot"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/></svg></div>
+      <div><div class="t">Checking the printer…</div><div class="h"></div></div>
+    </div>
+    <button class="big" id="pick-btn" type="button">
+      <svg viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
+      Choose what to print
+    </button>
+    <input type="file" id="file" hidden accept="application/pdf,.pdf,image/jpeg,image/png,image/gif,.jpg,.jpeg,.png,.gif,.txt,text/plain,.doc,.docx,.odt,.rtf,.xls,.xlsx,.ods,.ppt,.pptx,.odp"/>
+    <div class="how" aria-label="How it works">
+      <div><b>1</b>Tap the green button</div>
+      <div><b>2</b>Pick a document or photo</div>
+      <div><b>3</b><span>Tap <strong>Print</strong></span></div>
+    </div>
+  </section>
+
+  <!-- 2. Confirm -->
+  <section class="screen" id="s-confirm" aria-labelledby="ready">
+    <h2 id="ready">Ready to print</h2>
+    <div class="file">
+      <div class="thumb" id="thumb"></div>
+      <div style="min-width:0"><div class="fname" id="fname"></div><div class="fsub" id="fsub"></div></div>
+    </div>
+    <div class="box">
+      <div class="box-label" id="copies-label">How many copies?</div>
+      <div class="copies" role="group" aria-labelledby="copies-label">
+        <button class="step" id="minus" type="button" aria-label="One fewer copy"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <div class="count" aria-live="polite"><span id="count">1</span><small id="count-word">copy</small></div>
+        <button class="step" id="plus" type="button" aria-label="One more copy"><svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button>
+      </div>
+    </div>
+    <div class="box" id="printer-box" style="display:none">
+      <div class="box-label">Which printer?</div>
+      <div class="picks" id="picks" role="radiogroup"></div>
+    </div>
+    <div class="sticky-go"><button class="big" id="print-btn" type="button">
+      <svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg>
+      Print
+    </button></div>
+    <button class="plain" id="other-btn" type="button">
+      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+      Choose something else
+    </button>
+  </section>
+
+  <!-- 3. Working -->
+  <section class="screen" id="s-working" aria-live="polite">
+    <div class="center">
+      <div class="printer-anim" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg>
+        <div class="sheet"></div>
+      </div>
+      <h1 id="work-title">Sending to the printer…</h1>
+      <p class="msg" id="work-msg">Please wait a moment.</p>
+    </div>
+    <button class="plain danger" id="stop-btn" type="button" style="display:none">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9 9h6v6H9z"/></svg>
+      Stop printing
+    </button>
+  </section>
+
+  <!-- 4. Done -->
+  <section class="screen" id="s-done" aria-live="polite">
+    <div class="center">
+      <div class="ring go"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></div>
+      <h1 id="done-title">All done!</h1>
+      <p class="msg" id="done-msg">Your pages are in the printer.</p>
+    </div>
+    <button class="big blue" id="again-btn" type="button">
+      <svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg>
+      Print something else
+    </button>
+  </section>
+
+  <!-- 5. Problem -->
+  <section class="screen" id="s-error" aria-live="assertive">
+    <div class="center">
+      <div class="ring bad"><svg viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></div>
+      <h1>That didn't work</h1>
+      <p class="msg" id="err-msg">Something went wrong while printing.</p>
+      <p class="err-detail" id="err-detail"></p>
+    </div>
+    <button class="big" id="retry-btn" type="button">
+      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+      Try again
+    </button>
+    <button class="plain" id="home-btn" type="button">Start over</button>
+  </section>
+
+  <div class="footer" id="footer"></div>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const ICON = {
+  ok: '<svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>',
+  busy: '<svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg>',
+  bad: '<svg viewBox="0 0 24 24"><path d="M12 8v5"/><path d="M12 17h.01"/><circle cx="12" cy="12" r="10"/></svg>',
+  doc: '<svg viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h8"/><path d="M8 17h6"/></svg>',
+  printer: '<svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6z"/></svg>',
+};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+
+const st = { me: null, info: null, file: null, copies: 1, printer: '', jobId: null, poll: null, idle: null, objUrl: null };
+
+function show(id) {
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id));
+  window.scrollTo(0, 0);
+  const h = document.querySelector('#' + id + ' h1, #' + id + ' h2');
+  if (h) { h.setAttribute('tabindex', '-1'); h.focus({ preventScroll: true }); }
+  clearTimeout(st.idle);
+  // Return to the start screen on its own after a while, so the next visit starts fresh.
+  if (id === 'done' || id === 's-done' || id === 's-error') st.idle = setTimeout(goHome, 3 * 60 * 1000);
+}
+
+async function api(method, url, body) {
+  const r = await fetch(url, { method, body });
+  if (r.status === 401) { location.href = '/login'; throw new Error('signed out'); }
+  let d = {}; try { d = await r.json(); } catch {}
+  if (!r.ok || d.ok === false) throw new Error(d.error || ('Error ' + r.status));
+  return d;
+}
+
+// ── Printer status ───────────────────────────────────────────────────────────
+const current = () => (st.info && st.info.printers.find(p => p.name === st.printer)) || null;
+function renderStatus() {
+  const el = $('status');
+  const P = (st.info && st.info.printers) || [];
+  let level = 'loading', title = 'Checking the printer…', hint = '';
+  if (st.info && !P.length) { level = 'bad'; title = 'No printer is set up for you yet'; hint = 'Ask the person who set this up to add one.'; }
+  else if (P.length === 1 || current()) {
+    const p = current() || P[0];
+    level = p.level; title = p.title; hint = p.hint;
+    if (P.length > 1) title += ' (' + p.label + ')';
+    if (p.level === 'bad') hint = (hint ? hint + ' ' : '') + 'You can still send your print. It will come out once this is fixed.';
+  } else if (P.length > 1) {
+    const bad = P.filter(p => p.level === 'bad');
+    level = bad.length === P.length ? 'bad' : 'ok';
+    title = bad.length === P.length ? 'The printers need attention' : 'Your printers are ready';
+    hint = bad.length && bad.length < P.length ? bad.map(p => p.label + ': ' + p.title.toLowerCase()).join('. ') : '';
+  }
+  el.className = 'status ' + level;
+  el.querySelector('.dot').innerHTML = ICON[level === 'busy' ? 'busy' : level === 'bad' ? 'bad' : level === 'ok' ? 'ok' : 'busy'];
+  el.querySelector('.t').textContent = title;
+  el.querySelector('.h').textContent = hint;
+  $('pick-btn').disabled = !!st.info && !P.length;
+}
+async function loadStatus() {
+  try {
+    st.info = await api('GET', '/api/simple/status');
+    const P = st.info.printers;
+    if (!P.some(p => p.name === st.printer)) st.printer = P.length === 1 ? P[0].name : ((P.find(p => p.isDefault) || {}).name || '');
+    $('hello').textContent = 'Hello, ' + (st.info.name || 'there') + '!';
+    renderStatus();
+  } catch {
+    $('status').className = 'status bad';
+    $('status').querySelector('.dot').innerHTML = ICON.bad;
+    $('status').querySelector('.t').textContent = "Can't reach the printer right now";
+    $('status').querySelector('.h').textContent = 'Check that this device is on the home Wi-Fi.';
+  }
+}
+
+// ── Choose file ──────────────────────────────────────────────────────────────
+$('pick-btn').addEventListener('click', () => { $('file').value = ''; $('file').click(); });
+$('other-btn').addEventListener('click', () => { $('file').value = ''; $('file').click(); });
+$('file').addEventListener('change', () => { const f = $('file').files[0]; if (f) chooseFile(f); });
+
+function chooseFile(f) {
+  st.file = f; st.copies = 1;
+  if (st.objUrl) URL.revokeObjectURL(st.objUrl);
+  const isImg = /^image\//.test(f.type);
+  const thumb = $('thumb');
+  if (isImg) { st.objUrl = URL.createObjectURL(f); thumb.className = 'thumb'; thumb.style.backgroundImage = 'url("' + st.objUrl + '")'; thumb.innerHTML = ''; }
+  else { st.objUrl = null; thumb.className = 'thumb doc'; thumb.style.backgroundImage = ''; thumb.innerHTML = ICON.doc; }
+  $('fname').textContent = isImg && /^image\.\w+$|^IMG_/i.test(f.name) ? 'Your photo' : f.name;
+  $('fsub').textContent = isImg ? 'Photo' : (/\.pdf$/i.test(f.name) ? 'Document (PDF)' : 'Document');
+  renderCopies();
+  renderPicks();
+  show('s-confirm');
+}
+
+function renderCopies() {
+  $('count').textContent = st.copies;
+  $('count-word').textContent = st.copies === 1 ? 'copy' : 'copies';
+  $('minus').disabled = st.copies <= 1;
+  $('plus').disabled = st.copies >= 20;
+}
+$('minus').addEventListener('click', () => { st.copies = Math.max(1, st.copies - 1); renderCopies(); });
+$('plus').addEventListener('click', () => { st.copies = Math.min(20, st.copies + 1); renderCopies(); });
+
+function renderPicks() {
+  const P = (st.info && st.info.printers) || [];
+  $('printer-box').style.display = P.length > 1 ? '' : 'none';
+  $('picks').innerHTML = P.map(p => `<button class="pick" type="button" role="radio" aria-checked="${p.name === st.printer}" data-name="${esc(p.name)}">
+      <span class="ic">${ICON.printer}</span><span><div class="pn">${esc(p.label)}</div><div class="ps ${p.level === 'bad' ? 'bad' : ''}">${esc(p.title)}</div></span>
+      <span class="tick">${ICON.ok}</span></button>`).join('');
+}
+$('picks').addEventListener('click', e => {
+  const b = e.target.closest('.pick'); if (!b) return;
+  st.printer = b.dataset.name; renderPicks(); renderStatus();
+});
+
+// ── Print ────────────────────────────────────────────────────────────────────
+$('print-btn').addEventListener('click', sendPrint);
+$('retry-btn').addEventListener('click', () => st.file ? show('s-confirm') : goHome());
+$('home-btn').addEventListener('click', goHome);
+$('again-btn').addEventListener('click', goHome);
+$('stop-btn').addEventListener('click', stopPrint);
+
+async function sendPrint() {
+  if (!st.file) return goHome();
+  if (!st.printer) { $('printer-box').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('printer-box').style.borderColor = 'var(--bad)'; return; }
+  $('work-title').textContent = 'Sending to the printer…';
+  $('work-msg').textContent = 'Please wait a moment.';
+  $('stop-btn').style.display = 'none';
+  show('s-working');
+  const fd = new FormData();
+  fd.append('file', st.file);
+  fd.append('printer', st.printer);
+  fd.append('copies', String(st.copies));
+  try {
+    const d = await api('POST', '/api/print', fd);
+    st.jobId = d.jobId;
+    if (d.jobId) trackJob(); else finish();
+  } catch (e) { fail(e.message); }
+}
+
+function trackJob() {
+  clearInterval(st.poll);
+  let ticks = 0, sawPrinting = false;
+  $('stop-btn').style.display = '';
+  const tick = async () => {
+    ticks++;
+    try {
+      const d = await api('GET', '/api/cups/jobs/' + encodeURIComponent(st.jobId) + '/status');
+      if (d.status === 'printing') { sawPrinting = true; $('work-title').textContent = 'Printing…'; $('work-msg').textContent = 'Your pages are coming out of the printer.'; }
+      else if (d.status === 'queued') {
+        const p = current();
+        $('work-title').textContent = 'Waiting for the printer…';
+        $('work-msg').textContent = p && p.level === 'bad' ? p.title + '. ' + (p.hint || '') : 'It will start in a moment.';
+      } else { clearInterval(st.poll); return finish(); }
+    } catch {}
+    // Don't keep someone staring at a spinner forever: after ~2 minutes, call it sent.
+    if (ticks >= 48) { clearInterval(st.poll); finish(true); }
+  };
+  tick(); st.poll = setInterval(tick, 2500);
+}
+
+async function stopPrint() {
+  clearInterval(st.poll);
+  try { if (st.jobId) await api('POST', '/api/cups/jobs/' + encodeURIComponent(st.jobId) + '/cancel'); } catch {}
+  $('done-title').textContent = 'Printing stopped';
+  $('done-msg').textContent = 'Nothing more will come out.';
+  document.querySelector('#s-done .ring').innerHTML = ICON.ok;
+  show('s-done');
+}
+
+function finish(slow) {
+  $('done-title').textContent = slow ? 'Sent to the printer' : 'All done!';
+  $('done-msg').textContent = slow ? 'It is taking a while. Your pages will come out soon.' : (st.copies > 1 ? 'Your ' + st.copies + ' copies are in the printer.' : 'Your pages are in the printer.');
+  show('s-done');
+  loadStatus();
+}
+
+function fail(raw) {
+  const r = String(raw || '');
+  let msg = 'Something went wrong while printing.';
+  if (/LibreOffice|Word, Excel/i.test(r)) msg = "This kind of file can't be printed here. Try saving it as a PDF first.";
+  else if (/convert/i.test(r)) msg = "This document couldn't be opened for printing. Try saving it as a PDF.";
+  else if (/too large|File too large|LIMIT_FILE_SIZE/i.test(r)) msg = 'This file is too big to print.';
+  else if (/not permitted|Forbidden|403/i.test(r)) msg = "You aren't allowed to use that printer.";
+  else if (/Failed to fetch|NetworkError|network/i.test(r)) msg = "Couldn't reach the printer. Check that this device is on the home Wi-Fi.";
+  else if (/does not exist|not exist|Unknown|unable/i.test(r)) msg = "The printer couldn't be found. It may be turned off.";
+  $('err-msg').textContent = msg;
+  $('err-detail').textContent = r && r !== msg ? 'Details: ' + r : '';
+  show('s-error');
+}
+
+function goHome() {
+  clearInterval(st.poll);
+  st.file = null; st.jobId = null; st.copies = 1;
+  if (st.objUrl) { URL.revokeObjectURL(st.objUrl); st.objUrl = null; }
+  show('s-home');
+  loadStatus();
+}
+
+// ── Start ────────────────────────────────────────────────────────────────────
+(async function init() {
+  show('s-home');
+  try {
+    st.me = await api('GET', '/api/me');
+    if (!st.me.simpleMode) { $('preview-bar').style.display = 'flex'; }
+  } catch {}
+  await loadStatus();
+  setInterval(() => { if (document.querySelector('#s-home.on')) loadStatus(); }, 20000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && document.querySelector('#s-home.on')) loadStatus(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+})();
+</script>
+</body>
+</html>
