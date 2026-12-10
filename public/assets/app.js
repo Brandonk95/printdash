@@ -791,7 +791,7 @@ const ACTIONS = {
   'edit-printer': el => printerModal(S.printers.find(p => p.id === Number(el.dataset.id))),
   'delete-printer': async el => {
     const p = S.printers.find(x => x.id === Number(el.dataset.id));
-    if (!await confirmDialog({ title: `Remove ${p ? p.name : 'printer'}?`, message: 'PrintDash stops monitoring it. The CUPS print queue is left in place.', confirmText: 'Remove', danger: true })) return;
+    if (!await confirmDialog({ title: `Remove ${p ? p.name : 'printer'}?`, message: 'PrintDash stops monitoring it and removes its print queue and scanner. Anything still waiting to print on it is cancelled.', confirmText: 'Remove', danger: true })) return;
     $$('.overlay').forEach(o => o.remove());
     try { await api.del('/api/printers/' + el.dataset.id); toast('Printer removed'); route(); } catch (e) { toast(e.message, 'bad'); }
   },

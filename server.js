@@ -802,6 +802,59 @@ function provisionSaneAirscan(name, ip, oldNames = []) {
   });
 }
 
+// ── Keeping the print queue in step with the printer ─────────────────────────
+// A printer's queue has the printer's name (that is how status and simple mode match them).
+const runCmd = (cmd, args) => new Promise(resolve => execFile(cmd, args, (err, _o, stderr) =>
+  resolve(err ? { ok:false, error: (stderr || err.message || '').trim() } : { ok:true })));
+function queueUris() {
+  return new Promise(resolve => exec('lpstat -v 2>/dev/null', (_e, out) => {
+    const map = {};
+    (out || '').split('\n').forEach(l => { const m = l.match(/^device for (\S+):\s*(\S+)/); if (m) map[m[1].toLowerCase()] = { name: m[1], uri: m[2] }; });
+    resolve(map);
+  }));
+}
+// Points users' "always print to" and remembered job owners at a renamed (or removed) queue.
+function renameQueueRefs(oldName, newName) {
+  const o = oldName.toLowerCase();
+  let changed = false;
+  USERS.forEach(u => {
+    if (u.simplePrinter && u.simplePrinter.toLowerCase() === o) { if (newName) u.simplePrinter = newName; else delete u.simplePrinter; changed = true; }
+  });
+  if (changed) saveUsers();
+  for (const [id, user] of [...jobOwners]) {
+    if (id.toLowerCase().startsWith(o + '-')) { jobOwners.delete(id); if (newName) jobOwners.set(newName + id.slice(oldName.length), user); }
+  }
+}
+// After a printer's IP or name changes: point its queue at the new address, and for a new
+// name move the queue (driver, waiting jobs, paused state, default) to a queue of that name.
+async function syncCupsQueue(before, now) {
+  const q = (await queueUris())[String(before.name).toLowerCase()];
+  if (!q) return null;
+  // Only rewrite the address part of the URI, keeping its scheme and path.
+  const uri = before.ip !== now.ip && before.ip && q.uri.includes(before.ip) ? q.uri.split(before.ip).join(now.ip) : q.uri;
+  if (String(before.name).toLowerCase() === String(now.name).toLowerCase())
+    return uri === q.uri ? null : runCmd('lpadmin', ['-p', q.name, '-v', uri]);
+  const detail = await getCupsPrinterDetail();
+  const old = (detail.printers || []).find(p => p.name.toLowerCase() === q.name.toLowerCase());
+  const ppd = '/etc/cups/ppd/' + q.name + '.ppd';
+  const made = await runCmd('lpadmin', ['-p', now.name, '-E', '-v', uri, ...(fs.existsSync(ppd) ? ['-P', ppd] : ['-m', 'raw'])]);
+  if (!made.ok) return made;
+  await runCmd('lpmove', [q.name, now.name]);
+  if (old && /disabled/i.test(old.state)) await runCmd('cupsdisable', [now.name]);
+  if (detail.defaultPrinter && detail.defaultPrinter.toLowerCase() === q.name.toLowerCase()) await runCmd('lpadmin', ['-d', now.name]);
+  await runCmd('lpadmin', ['-x', q.name]);
+  renameQueueRefs(q.name, now.name);
+  return made;
+}
+// Deleting a printer removes its queue (cancelling anything still waiting on it).
+async function removeCupsQueue(name) {
+  const q = (await queueUris())[String(name).toLowerCase()];
+  if (!q) return null;
+  const r = await runCmd('lpadmin', ['-x', q.name]);
+  if (r.ok) renameQueueRefs(q.name, null);
+  return r;
+}
+
 async function autoProvisionPrinter(name, ip, oldNames = []) {
   const [cups, scan] = await Promise.all([
     provisionCupsPrinter(name, ip),
@@ -1194,6 +1247,8 @@ app.put('/api/printers/:id', demoLocked, async (req,res) => {
   PRINTERS[idx]={...PRINTERS[idx],...rest,id:PRINTERS[idx].id,alertsEnabled:rest.alertsEnabled!==undefined?rest.alertsEnabled:PRINTERS[idx].alertsEnabled};
   const now = PRINTERS[idx];
   savePrinters(); refreshAll();
+  const queue = await syncCupsQueue(before, now);
+  if (queue && !queue.ok) console.warn('Could not update the print queue for ' + now.name + ': ' + queue.error);
   if (autoProvision) {
     const provision = await autoProvisionPrinter(now.name, now.ip, [before.name]);
     return res.json({ok:true, provision});
@@ -1201,11 +1256,11 @@ app.put('/api/printers/:id', demoLocked, async (req,res) => {
   // A new address or name still has to reach the scanner, if this printer has one set up.
   if ((before.ip !== now.ip || before.name !== now.name) && hasAirscanEntry(before.name))
     await provisionSaneAirscan(now.name, now.ip, [before.name]);
-  res.json({ok:true});
+  res.json({ok:true, ...(queue && !queue.ok ? {queueError: queue.error} : {})});
 });
-app.delete('/api/printers/:id', demoLocked, (req,res) => {
+app.delete('/api/printers/:id', demoLocked, async (req,res) => {
   const gone = PRINTERS.find(p=>p.id===Number(req.params.id));
-  if (gone) removeSaneAirscan([gone.name]);
+  if (gone) { removeSaneAirscan([gone.name]); await removeCupsQueue(gone.name); }
   PRINTERS=PRINTERS.filter(p=>p.id!==Number(req.params.id));
   cache.data=cache.data.filter(p=>p.id!==Number(req.params.id));
   savePrinters(); res.json({ok:true});
