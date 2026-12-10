@@ -319,8 +319,7 @@ RENDER.overview = async c => {
     const stat = (ic, cls, val, label) => `<div class="card stat"><div class="stat-icon ${cls}">${icon(ic)}</div><div><div class="stat-value">${val}</div><div class="stat-label">${label}</div></div></div>`;
     c.innerHTML = !P.length
       ? `<div class="card">${emptyState('printer', 'No printers yet', 'Add a printer by its IP address, or let PrintDash look for printers on your network.',
-          `<div class="row" style="justify-content:center"><button class="btn btn-primary" data-action="add-printer">${icon('plus', 'sm')}Add printer</button><button class="btn btn-secondary" data-go="discover">${icon('search', 'sm')}Discover</button></div>
-          <p class="muted" style="margin:18px 0 0;font-size:13.5px">No printer handy? <button class="btn btn-secondary btn-sm" data-action="demo-on" data-busy="Turning on">${icon('play', 'sm')}Try demo mode</button></p>`)}</div>`
+          `<div class="row" style="justify-content:center"><button class="btn btn-primary" data-action="add-printer">${icon('plus', 'sm')}Add printer</button><button class="btn btn-secondary" data-go="discover">${icon('search', 'sm')}Discover</button></div>`)}</div>`
       : `<div class="stats">
           ${stat('printer', 'accent', `${online}<span class="muted" style="font-size:16px;font-weight:600"> / ${P.length}</span>`, 'Online')}
           ${stat('activity', printing ? 'ok' : '', printing, 'Printing now')}
@@ -874,7 +873,6 @@ const ACTIONS = {
       try { await api.post('/api/settings/test-telegram', { botToken, chatId }); toast('Test message sent. Check Telegram.'); } catch (e) { toast(e.message, 'bad'); }
     });
   },
-  'demo-on': async btn => withBusy(btn, async () => { await setDemo(true); }),
   'demo-off': async btn => withBusy(btn, async () => { await setDemo(false); }),
   'toggle-demo': async el => { el.disabled = true; try { await setDemo(el.checked); } finally { el.disabled = false; } },
   'save-network': async btn => withBusy(btn, async () => {

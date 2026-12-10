@@ -315,10 +315,10 @@ let SETTINGS = loadSettings();
 // ── Demo mode ─────────────────────────────────────────────────────────────────
 // Two pretend printers and a pretend scanner so everything can be tried without real
 // hardware. They behave like real ones (jobs queue, print and finish; pausing works;
-// scans produce a sample page) but nothing is sent anywhere. Turn on in Settings,
-// or with DEMO_MODE=true.
+// scans produce a sample page) but nothing is sent anywhere. Only an admin can turn it
+// on, in Settings.
 const DEMO_DIR = path.join(__dirname, 'demo');
-const demoOn = () => !!SETTINGS.demoMode || process.env.DEMO_MODE === 'true';
+const demoOn = () => !!SETTINGS.demoMode;
 const DEMO_PRINTERS = [
   { id:'demo-laser',  name:'Demo-Office-Laser', ip:'192.0.2.10', brand:'hp',    location:'Demo', community:'public', demo:true },
   { id:'demo-inkjet', name:'Demo-Photo-Inkjet', ip:'192.0.2.11', brand:'epson', location:'Demo', community:'public', demo:true },
