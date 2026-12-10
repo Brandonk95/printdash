@@ -2,7 +2,7 @@
 
 <img width="1376" height="768" alt="PrintDash Banner" src="https://github.com/user-attachments/assets/312fb595-4a8f-41dc-8233-bd5df12c4ded" />
 
-A self-hosted printer dashboard with SNMP toner/status monitoring, print job control, network scanning and Telegram alerts — plus a **simple mode** that makes printing easy for people who find printers confusing. Runs as a single Node.js process or a single Docker container (CasaOS-ready).
+A self-hosted printer dashboard with SNMP toner/status monitoring, print job control, network scanning and Telegram alerts — plus a **simple mode**: a focused print screen for family members who just want to print without the admin dashboard. Runs as a single Node.js process or a single Docker container (CasaOS-ready).
 
 > Based on [PrintDash by isuruwa](https://github.com/isuruwa/printdash) (MIT).
 
@@ -38,16 +38,16 @@ Data lands in `/DATA/AppData/printdash/` and scans in `/DATA/Documents/Scans`.
 
 ---
 
-## Simple mode (for parents and grandparents)
+## Simple mode
 
-Turn on **Simple mode** for a user (Users → edit → *Simple mode*) and their screen becomes a single big, high-contrast page:
+Turn on **Simple mode** for a user (Users → edit → *Simple mode*) and they get a focused print screen instead of the full dashboard:
 
 1. A plain-language printer status: *"The printer is ready"*, *"The printer is out of paper — put more paper in the tray"*, *"The printer seems to be turned off"*.
-2. One huge **Choose what to print** button (opens Photos / Files on a phone).
-3. A preview, giant **− 1 +** copies buttons, and a big **Print** button.
+2. A **Choose what to print** button (opens Photos / Files on a phone).
+3. A preview, then copies, pages (all or a range like `1-3, 5`), one or both sides, and color or black & white. Sides and color are remembered for next time.
 4. *"Printing… your pages are coming out"* → *"All done!"*, with a **Stop printing** button in case of a mistake.
 
-No menus, settings or sign-out button to get lost in. Optional per-user settings: a display name (*"Hello, Mom!"*) and a fixed printer so there is no choice to make at all.
+No printer setup, queues or user management. Optional per-user settings: a display name (*"Hello, Mom!"*) and a fixed printer.
 
 **No passwords:** on the Users page, click **Sign-in link** to get a link and QR code. Scan it with their phone (or open it on their computer) and they stay signed in for a year. Add it to the home screen and it works like an app. Making a new link turns the old one off; devices already signed in stay signed in.
 

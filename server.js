@@ -754,7 +754,20 @@ function convertToPdf(filePath) {
   });
 }
 
-function printFile(filePath, printerName, copies, duplex, colorMode, title) {
+// Normalizes a page selection like "1-3, 5" into CUPS' page-ranges form ("1-3,5").
+// Returns '' for "all pages", or null when the text isn't a valid selection.
+function normalizePageRanges(raw) {
+  const t = String(raw||'').replace(/\s+/g,'').replace(/[–—]/g,'-');
+  if (!t) return '';
+  if (!/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(t)) return null;
+  for (const part of t.split(',')) {
+    const [a,b] = part.split('-').map(Number);
+    if (a < 1 || (b !== undefined && b < a)) return null;
+  }
+  return t;
+}
+
+function printFile(filePath, printerName, copies, duplex, colorMode, title, pageRanges) {
   return new Promise((resolve,reject) => {
     const n = Math.min(99, Math.max(1, parseInt(copies,10) || 1));
     const args=['-d', printerName, '-n', String(n)];
@@ -763,6 +776,7 @@ function printFile(filePath, printerName, copies, duplex, colorMode, title) {
     else if (duplex==='short') args.push('-o','sides=two-sided-short-edge');
     if (colorMode==='color') args.push('-o','print-color-mode=color');
     else if (colorMode==='mono') args.push('-o','print-color-mode=monochrome');
+    if (pageRanges) args.push('-o', 'page-ranges='+pageRanges);
     args.push(filePath);
     execFile('lp', args, (err,stdout,stderr) => {
       if (err) return reject(new Error(stderr||err.message));
@@ -1038,6 +1052,8 @@ app.get('/api/cups/jobs/:jobId/status', async (req,res) => {
 app.post('/api/print', upload.single('file'), async (req,res) => {
   if (!req.file) return res.status(400).json({error:'No file uploaded'});
   const {printer, copies, duplex, color} = req.body;
+  const pageRanges = normalizePageRanges(req.body.pages);
+  if (pageRanges === null) { try{fs.unlinkSync(req.file.path);}catch{} return res.status(400).json({error:'Pages should look like 1-3, 5'}); }
   if (!printer) { try{fs.unlinkSync(req.file.path);}catch{} return res.status(400).json({error:'printer name required'}); }
   if (!isPrinterNameAllowed(req.user, printer)) {
     try{fs.unlinkSync(req.file.path);}catch{}
@@ -1047,7 +1063,7 @@ app.post('/api/print', upload.single('file'), async (req,res) => {
   try {
     let toPrint = req.file.path;
     if (OFFICE_EXT.test(req.file.originalname)) { conv = await convertToPdf(req.file.path); toPrint = conv.pdfPath; }
-    const result = await printFile(toPrint, printer, copies||1, duplex||'none', color||'', req.file.originalname);
+    const result = await printFile(toPrint, printer, copies||1, duplex||'none', color||'', req.file.originalname, pageRanges);
     if (result.jobId) rememberJobOwner(result.jobId, req.user.username);
     res.json({ok:true,...result});
   } catch(e) {

@@ -374,6 +374,7 @@ RENDER.print = async (c, params) => {
       <div class="field"><label for="po-printer">Printer</label><select class="select" id="po-printer">${opts}</select></div>
       <div class="field"><label>Copies</label>
         <div class="stepper"><button type="button" data-step="-1" aria-label="Fewer">−</button><input id="po-copies" type="number" min="1" max="99" value="1"/><button type="button" data-step="1" aria-label="More">+</button></div></div>
+      <div class="field"><label for="po-pages">Pages</label><input class="input" id="po-pages" placeholder="All pages, or e.g. 1-3, 5" autocomplete="off"/></div>
       <div class="field"><label>Sides</label>
         <div class="segmented" data-seg="duplex"><button class="on" data-val="none">One-sided</button><button data-val="long">Two-sided</button><button data-val="short" title="Flip on short edge">Flip short</button></div></div>
       <div class="field"><label>Color</label>
@@ -402,6 +403,7 @@ async function submitPrint(btn) {
   fd.append('file', printState.file);
   fd.append('printer', $('#po-printer').value);
   fd.append('copies', $('#po-copies').value || '1');
+  fd.append('pages', $('#po-pages').value.trim());
   fd.append('duplex', $('[data-seg="duplex"] .on').dataset.val);
   fd.append('color', $('[data-seg="color"] .on').dataset.val);
   if (printState.poll) clearInterval(printState.poll);
@@ -533,8 +535,8 @@ RENDER.users = async c => {
   const [{ users }] = await Promise.all([api.get('/api/users'), loadPrinters().catch(() => {})]);
   const pname = id => (S.printers.find(p => p.id === id) || {}).name || '#' + id;
   c.innerHTML = `<div class="stack">
-    <div class="callout">${icon('smile', 'lg')}<div><b style="color:var(--text)">Simple mode</b> gives someone a big, friendly screen that only does one thing: print. No menus, no settings, huge buttons. Great for parents and grandparents.
-      Turn it on per user, then send them a <b>sign-in link</b> (or QR code) so they never need a password. <a href="/simple" target="_blank">Preview simple mode</a></div></div>
+    <div class="callout">${icon('smile', 'lg')}<div><b style="color:var(--text)">Simple mode</b> gives someone a focused print screen instead of the full dashboard: pick a file, choose copies, pages, sides and color, and print. No admin menus or printer setup to wade through.
+      Send them a <b>sign-in link</b> (or QR code) so they don't need to remember a password. <a href="/simple" target="_blank">Preview simple mode</a></div></div>
     <div class="card"><div class="list">${users.map(u => `
       <div class="list-item">
         <div class="avatar">${esc((u.displayName || u.username).slice(0, 1))}</div>
@@ -679,7 +681,7 @@ async function userModal(u) {
       </div>
       <div id="um-user-opts">
         <div class="card card-pad" style="background:var(--surface-2);box-shadow:none;margin-bottom:14px">
-          <div class="toggle-row" style="padding:0;border:0"><div><div class="t-title">${icon('smile', 'sm')} Simple mode</div><div class="t-desc">A big, easy screen that only prints. No menus or settings. Stays signed in for a year.</div></div>
+          <div class="toggle-row" style="padding:0;border:0"><div><div class="t-title">${icon('smile', 'sm')} Simple mode</div><div class="t-desc">A focused print screen with large controls, without the admin dashboard. Stays signed in for a year.</div></div>
             <label class="switch"><input type="checkbox" id="um-simple" ${u && u.simpleMode ? 'checked' : ''}/><span></span></label></div>
           <div class="field" id="um-simple-printer-wrap" style="margin:12px 0 0"><label>Always print to</label>
             <select class="select" id="um-simple-printer"><option value="">Let them choose (or the only one available)</option>${S.cups.map(n => `<option value="${esc(n)}"${u && u.simplePrinter === n ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>
