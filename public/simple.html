@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-title" content="Print"/>
 <link rel="manifest" href="/manifest.json"/>
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml"/>
-<link rel="apple-touch-icon" href="/assets/icon.svg"/>
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png"/>
 <title>Print</title>
 <style>
 /* Simple mode: one job per screen, very large text and buttons, strong contrast, plain words. */
@@ -97,6 +97,22 @@ svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2
 .copies-box .step { width: 68px; height: 68px; font-size: 2rem; }
 .copies-box .count { font-size: 2.6rem; min-width: 2.2ch; }
 .copies-box .count small { font-size: .85rem; margin-top: 4px; }
+@media (max-width: 400px) {
+  .copies-box { padding-right: 14px; }
+  .copies-box .copies { gap: 10px; }
+  .copies-box .step { width: 58px; height: 58px; }
+}
+
+/* Add-to-home-screen tip */
+.install { display: flex; gap: 14px; align-items: flex-start; padding: 16px 18px; border-radius: 18px; background: #fff; border: 2px solid var(--line); }
+.install[hidden] { display: none; }
+.install img { width: 44px; height: 44px; border-radius: 11px; flex: none; }
+.install .t { font-weight: 700; font-size: 1.05rem; }
+.install .h { color: var(--text-2); font-size: .98rem; margin-top: 2px; line-height: 1.4; }
+.install .row { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.install button { min-height: 44px; padding: 0 16px; border-radius: 12px; font: 700 .98rem var(--font); cursor: pointer; }
+.install .yes { background: var(--go); color: #fff; border: 0; }
+.install .no { background: none; border: 2px solid var(--line); color: var(--text); }
 
 /* Two-way choices (pages / sides / color) */
 .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -166,6 +182,17 @@ svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2
       <svg viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M12 18v-6"/><path d="m9 15 3 3 3-3"/></svg>
       Choose what to print
     </button>
+    <div class="install" id="install" hidden>
+      <img src="/assets/icon-192.png" alt=""/>
+      <div>
+        <div class="t">Keep Print on your home screen</div>
+        <div class="h" id="install-how"></div>
+        <div class="row">
+          <button class="yes" id="install-yes" type="button" hidden>Add it</button>
+          <button class="no" id="install-no" type="button">Got it</button>
+        </div>
+      </div>
+    </div>
     <input type="file" id="file" hidden accept="application/pdf,.pdf,image/jpeg,image/png,image/gif,.jpg,.jpeg,.png,.gif,.txt,text/plain,.doc,.docx,.odt,.rtf,.xls,.xlsx,.ods,.ppt,.pptx,.odp"/>
   </section>
 
@@ -531,6 +558,49 @@ function goHome() {
 }
 
 // ── Start ────────────────────────────────────────────────────────────────────
+// A file shared from another app (Android "Share → Print") waits in the service worker's cache.
+async function openSharedFile() {
+  if (!new URLSearchParams(location.search).has('shared')) return;
+  history.replaceState(null, '', '/');
+  try {
+    const c = await caches.open('printdash-share');
+    const r = await c.match('/shared-file');
+    if (!r) return;
+    const blob = await r.blob();
+    const name = decodeURIComponent(r.headers.get('X-File-Name') || 'Shared file');
+    await c.delete('/shared-file');
+    chooseFile(new File([blob], name, { type: blob.type }));
+  } catch {}
+}
+
+// One-time tip for putting the page on the home screen, shown only on phones and tablets in the browser.
+let installEvent = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvent = e; setupInstallTip(); });
+function setupInstallTip() {
+  const box = $('install');
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const touch = matchMedia('(pointer: coarse)').matches;
+  if (standalone || !touch || localStorage.getItem('pd-install-tip') === 'done') { box.hidden = true; return; }
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (installEvent) {
+    $('install-how').textContent = 'Open it with one tap, like any other app. On Android you can also send files to it from the Share menu.';
+    $('install-yes').hidden = false;
+  } else if (ios) {
+    $('install-how').textContent = 'In Safari, tap the Share button (the square with an arrow), then "Add to Home Screen".';
+  } else {
+    $('install-how').textContent = 'Open your browser menu (⋮) and choose "Add to Home screen" or "Install app".';
+  }
+  box.hidden = false;
+}
+$('install-no').addEventListener('click', () => { localStorage.setItem('pd-install-tip', 'done'); $('install').hidden = true; });
+$('install-yes').addEventListener('click', async () => {
+  if (!installEvent) return;
+  installEvent.prompt();
+  const { outcome } = await installEvent.userChoice;
+  installEvent = null;
+  if (outcome === 'accepted') { localStorage.setItem('pd-install-tip', 'done'); $('install').hidden = true; }
+});
+
 (async function init() {
   show('s-home');
   try {
@@ -538,6 +608,8 @@ function goHome() {
     if (!st.me.simpleMode) { $('preview-bar').style.display = 'flex'; }
   } catch {}
   await loadStatus();
+  await openSharedFile();
+  setupInstallTip();
   setInterval(() => { if (document.querySelector('#s-home.on')) loadStatus(); }, 20000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && document.querySelector('#s-home.on')) loadStatus(); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

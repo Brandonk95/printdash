@@ -47,6 +47,8 @@ Turn on **Simple mode** for a user (Users → edit → *Simple mode*) and they g
 3. A preview, then copies, pages (all or a range like `1-3, 5`), one or both sides, and color or black & white. Sides and color are remembered for next time.
 4. *"Printing… your pages are coming out"* → *"All done!"*, with a **Stop printing** button in case of a mistake.
 
+On a phone, the page offers a one-time tip for adding it to the home screen. On Android, once it's added, **Share → PrintDash** from any app (Gmail, Photos, Files) opens the file straight on the print screen.
+
 No printer setup, queues or user management. Optional per-user settings: a display name (*"Hello, Mom!"*) and a fixed printer.
 
 **No passwords:** on the Users page, click **Sign-in link** to get a link and QR code. Scan it with their phone (or open it on their computer) and they stay signed in for a year. Add it to the home screen and it works like an app. Making a new link turns the old one off; devices already signed in stay signed in.

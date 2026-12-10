@@ -1245,18 +1245,45 @@ app.get('/manifest.json', (_req,res) => {
     name:'PrintDash', short_name:'PrintDash', start_url:'/',
     display:'standalone', background_color:'#f6f7f9', theme_color:'#4f46e5',
     description:'Print, scan and keep an eye on your printers',
-    icons:[ {src:'/assets/icon.svg', sizes:'any', type:'image/svg+xml', purpose:'any maskable'} ]
+    icons:[
+      {src:'/assets/icon-192.png', sizes:'192x192', type:'image/png', purpose:'any'},
+      {src:'/assets/icon-512.png', sizes:'512x512', type:'image/png', purpose:'any'},
+      {src:'/assets/icon-maskable-512.png', sizes:'512x512', type:'image/png', purpose:'maskable'},
+      {src:'/assets/icon.svg', sizes:'any', type:'image/svg+xml', purpose:'any'}
+    ],
+    // Android: lets the installed app appear in the Share menu. The service worker
+    // receives the file, so it never has to be stored on the server.
+    share_target:{ action:'/share', method:'POST', enctype:'multipart/form-data',
+      params:{ files:[{ name:'file', accept:['application/pdf','image/*','text/plain','.doc','.docx','.odt','.rtf','.xls','.xlsx','.ods','.ppt','.pptx','.odp'] }] } }
   });
 });
+// Only reached when the service worker isn't running yet; the shared file can't be kept, so start fresh.
+app.post('/share', (_req,res) => res.redirect(303, '/'));
 app.get('/sw.js', (_req,res) => {
   res.setHeader('Content-Type','application/javascript');
   res.send(`
 // Only static assets are cached; pages and API calls always go to the network
 // (a page cache could show one user's screen to another on a shared device).
-const CACHE='printdash-v2';
+const CACHE='printdash-v3', SHARE='printdash-share';
 self.addEventListener('install',()=>self.skipWaiting());
-self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k))))));
+self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE&&k!==SHARE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
+  const u=new URL(e.request.url);
+  // "Share to Print": keep the shared file in this phone's cache and open the print screen with it.
+  if(e.request.method==='POST'&&u.pathname==='/share'){
+    e.respondWith((async()=>{
+      try{
+        const f=(await e.request.formData()).get('file');
+        if(f&&f.size){
+          const c=await caches.open(SHARE);
+          await c.put('/shared-file',new Response(f,{headers:{'Content-Type':f.type||'application/octet-stream','X-File-Name':encodeURIComponent(f.name||'Shared file')}}));
+          return Response.redirect('/?shared=1',303);
+        }
+      }catch(err){}
+      return Response.redirect('/',303);
+    })());
+    return;
+  }
   if(e.request.method!=='GET')return;
   if(!new URL(e.request.url).pathname.startsWith('/assets/'))return;
   e.respondWith(fetch(e.request).then(r=>{
