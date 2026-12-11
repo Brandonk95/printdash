@@ -797,7 +797,7 @@ async function openSharedFile() {
   if (!new URLSearchParams(location.search).has('shared')) return;
   history.replaceState(null, '', '/');
   try {
-    const c = await caches.open('printdash-share');
+    const c = await caches.open('spool-share');
     const files = [];
     for (const req of await c.keys()) {
       const r = await c.match(req);

@@ -1,5 +1,5 @@
 'use strict';
-/* PrintDash dashboard — vanilla JS, no build step. */
+/* Spool dashboard — vanilla JS, no build step. */
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 const $ = (s, r = document) => r.querySelector(s);
@@ -205,7 +205,7 @@ function setHeader(view, actions = '') {
   $('#page-title').textContent = v.title;
   $('#page-sub').textContent = v.sub;
   $('#topbar-actions').innerHTML = actions;
-  document.title = v.title + ' · PrintDash';
+  document.title = v.title + ' · Spool';
 }
 function clearTimers() { S.timers.forEach(clearInterval); S.timers = []; }
 
@@ -318,7 +318,7 @@ RENDER.overview = async c => {
     const al = alertCount();
     const stat = (ic, cls, val, label) => `<div class="card stat"><div class="stat-icon ${cls}">${icon(ic)}</div><div><div class="stat-value">${val}</div><div class="stat-label">${label}</div></div></div>`;
     c.innerHTML = !P.length
-      ? `<div class="card">${emptyState('printer', 'No printers yet', 'Add a printer by its IP address, or let PrintDash look for printers on your network.',
+      ? `<div class="card">${emptyState('printer', 'No printers yet', 'Add a printer by its IP address, or let Spool look for printers on your network.',
           `<div class="row" style="justify-content:center"><button class="btn btn-primary" data-action="add-printer">${icon('plus', 'sm')}Add printer</button><button class="btn btn-secondary" data-go="discover">${icon('search', 'sm')}Discover</button></div>`)}</div>`
       : `<div class="stats">
           ${stat('printer', 'accent', `${online}<span class="muted" style="font-size:16px;font-weight:600"> / ${P.length}</span>`, 'Online')}
@@ -530,7 +530,7 @@ RENDER.discover = async c => {
   try { const s = await api.get('/api/settings'); guess = (s.network && s.network.scanSubnet) || (await api.get('/api/discover/subnet-guess')).cidr || guess; } catch {}
   c.innerHTML = `<div class="stack">
     <div class="card">
-      <div class="card-head"><div><div class="card-title">Network scan</div><div class="card-desc">Finds printers that answer SNMP, so PrintDash can monitor their toner, paper and alerts.</div></div></div>
+      <div class="card-head"><div><div class="card-title">Network scan</div><div class="card-desc">Finds printers that answer SNMP, so Spool can monitor their toner, paper and alerts.</div></div></div>
       <div class="card-pad">
         <div class="row-wrap" style="align-items:flex-end;gap:12px">
           <div class="field" style="margin:0;flex:1;min-width:180px"><label>Subnet</label><input class="input mono" id="disc-cidr" value="${esc(guess)}"/></div>
@@ -619,7 +619,7 @@ function printerModal(p, prefill = {}) {
   const brands = [['canon', 'Canon'], ['hp', 'HP'], ['brother', 'Brother'], ['epson', 'Epson'], ['ricoh', 'Ricoh'], ['xerox', 'Xerox'], ['generic', 'Other']];
   const m = openModal({
     title: p ? 'Edit printer' : 'Add printer',
-    desc: p ? '' : 'PrintDash monitors the printer over SNMP and can set up printing and scanning for you.',
+    desc: p ? '' : 'Spool monitors the printer over SNMP and can set up printing and scanning for you.',
     body: `<form class="modal-body" id="pm-form">
       <div class="grid-2">
         <div class="field"><label>Name</label><input class="input" id="pm-name" required placeholder="Office-Printer" value="${esc(v.name || '')}"/></div>
@@ -793,7 +793,7 @@ const ACTIONS = {
   'edit-printer': el => printerModal(printerById(el.dataset.id)),
   'delete-printer': async el => {
     const p = printerById(el.dataset.id);
-    if (!await confirmDialog({ title: `Remove ${p ? p.name : 'printer'}?`, message: 'PrintDash stops monitoring it and removes its print queue and scanner. Anything still waiting to print on it is cancelled.', confirmText: 'Remove', danger: true })) return;
+    if (!await confirmDialog({ title: `Remove ${p ? p.name : 'printer'}?`, message: 'Spool stops monitoring it and removes its print queue and scanner. Anything still waiting to print on it is cancelled.', confirmText: 'Remove', danger: true })) return;
     $$('.overlay').forEach(o => o.remove());
     try { await api.del('/api/printers/' + el.dataset.id); toast('Printer removed'); route(); } catch (e) { toast(e.message, 'bad'); }
   },
@@ -847,7 +847,7 @@ const ACTIONS = {
     });
   },
   'add-cups': async el => {
-    const name = await promptDialog({ title: 'Add print queue', message: 'Use the same name as the monitored printer so PrintDash can link them.', label: 'Queue name', value: 'Printer', confirmText: 'Add' });
+    const name = await promptDialog({ title: 'Add print queue', message: 'Use the same name as the monitored printer so Spool can link them.', label: 'Queue name', value: 'Printer', confirmText: 'Add' });
     if (!name) return;
     try { const d = await api.post('/api/cups/discover/add', { name, uri: el.dataset.uri }); toast(`Added as "${d.name}"`); } catch (e) { toast(e.message, 'bad'); }
   },
@@ -931,4 +931,4 @@ async function init() {
   window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; ib.style.display = ''; });
   ib.addEventListener('click', async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; ib.style.display = 'none'; });
 }
-init().catch(e => { $('#content').innerHTML = emptyState('alertCircle', 'Could not load PrintDash', esc(e.message)); });
+init().catch(e => { $('#content').innerHTML = emptyState('alertCircle', 'Could not load Spool', esc(e.message)); });

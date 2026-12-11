@@ -1,17 +1,17 @@
-# PrintDash for CasaOS
+# Spool for CasaOS
 #
 # 1. Pushing to github.com/Brandonk95/printdash runs the "Docker image" GitHub Action, which
-#    publishes ghcr.io/brandonk95/printdash:latest. Make the package public once
-#    (GitHub → your profile → Packages → printdash → Package settings → Change visibility).
+#    publishes ghcr.io/brandonk95/spool:latest. Make the package public once
+#    (GitHub → your profile → Packages → spool → Package settings → Change visibility).
 # 2. In CasaOS: App Store → "+" (Custom Install) → Import → paste this file → Install.
 #
 # Default login: admin / the ADMIN_PASSWORD below. Change it after first sign-in.
-name: printdash
+name: spool
 
 services:
-  printdash:
-    image: ghcr.io/brandonk95/printdash:latest
-    container_name: printdash
+  spool:
+    image: ghcr.io/brandonk95/spool:latest
+    container_name: spool
     restart: unless-stopped
     network_mode: host
     environment:
@@ -21,10 +21,10 @@ services:
       PUBLIC_URL: ""
     volumes:
       - type: bind
-        source: /DATA/AppData/printdash/data
+        source: /DATA/AppData/spool/data
         target: /data
       - type: bind
-        source: /DATA/AppData/printdash/cups
+        source: /DATA/AppData/spool/cups
         target: /etc/cups
       - type: bind
         source: /DATA/Documents/Scans
@@ -36,7 +36,7 @@ services:
             en_us: Your timezone, e.g. America/New_York
         - container: PORT
           description:
-            en_us: Port the PrintDash web page listens on
+            en_us: Port the Spool web page listens on
         - container: ADMIN_PASSWORD
           description:
             en_us: Password for the first admin account (only used on first start)
@@ -58,9 +58,9 @@ x-casaos:
   architectures:
     - amd64
     - arm64
-  main: printdash
-  author: PrintDash
-  developer: PrintDash
+  main: spool
+  author: Spool
+  developer: Spool
   category: Utilities
   icon: https://raw.githubusercontent.com/brandonk95/printdash/main/public/assets/icon.svg
   tagline:
@@ -71,7 +71,7 @@ x-casaos:
       paper and printer problems. Includes a simple mode: a focused print screen for family
       members who just want to print.
   title:
-    en_us: PrintDash
+    en_us: Spool
   index: /
   port_map: "3003"
   scheme: http

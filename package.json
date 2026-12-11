@@ -1,5 +1,5 @@
 {
-  "name": "printdash",
+  "name": "spool",
   "version": "5.0.0",
   "description": "Self-hosted printer dashboard with a simple print mode, Docker/CasaOS support and Telegram alerts",
   "main": "server.js",

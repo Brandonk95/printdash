@@ -1,8 +1,8 @@
-# PrintDash — self-contained image: Node app + CUPS (printing) + SANE/airscan (scanning)
+# Spool — self-contained image: Node app + CUPS (printing) + SANE/airscan (scanning)
 # + LibreOffice (so Word/Excel/PowerPoint files can be printed).
 #
-#   docker build -t printdash .
-#   docker build --build-arg WITH_OFFICE=false -t printdash .   # ~400 MB smaller, no Office files
+#   docker build -t spool .
+#   docker build --build-arg WITH_OFFICE=false -t spool .   # ~400 MB smaller, no Office files
 FROM node:20-bookworm-slim
 
 ARG WITH_OFFICE=true
@@ -40,7 +40,7 @@ ENV NODE_ENV=production \
     PORT=3003 \
     DATA_DIR=/data \
     SCAN_DIR=/scans \
-    UPLOAD_DIR=/tmp/printdash-uploads \
+    UPLOAD_DIR=/tmp/spool-uploads \
     AIRSCAN_CONF=/data/airscan.conf
 
 VOLUME ["/data", "/scans", "/etc/cups"]

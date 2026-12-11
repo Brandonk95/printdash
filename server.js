@@ -286,7 +286,7 @@ app.delete('/api/users/:username/login-link', (req,res) => {
 const DATA_FILE        = process.env.DATA_FILE        || dataPath('printers.json');
 const ALERT_STATE_FILE = process.env.ALERT_STATE_FILE || dataPath('alert-state.json');
 const SCAN_DIR   = process.env.SCAN_DIR   || '/opt/scans';
-const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(os.tmpdir(), 'printdash-uploads');
+const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(os.tmpdir(), 'spool-uploads');
 
 [SCAN_DIR, UPLOAD_DIR].forEach(d => { try { fs.mkdirSync(d, { recursive: true }); } catch {} });
 
@@ -901,7 +901,7 @@ function convertToPdf(filePath) {
   return new Promise((resolve, reject) => {
     if (!SOFFICE) return reject(new Error('Word, Excel and PowerPoint files need LibreOffice on the server. Save the file as a PDF and print that instead.'));
     const outDir = fs.mkdtempSync(path.join(UPLOAD_DIR, 'conv-'));
-    execFile(SOFFICE, ['--headless', '--norestore', '-env:UserInstallation=file://'+path.join(os.tmpdir(),'printdash-lo'),
+    execFile(SOFFICE, ['--headless', '--norestore', '-env:UserInstallation=file://'+path.join(os.tmpdir(),'spool-lo'),
       '--convert-to', 'pdf', '--outdir', outDir, filePath], { timeout:120000 }, (err, _o, stderr) => {
       const pdf = fs.readdirSync(outDir).find(f => f.toLowerCase().endsWith('.pdf'));
       if (err || !pdf) { try { fs.rmSync(outDir,{recursive:true,force:true}); } catch {} return reject(new Error('Could not convert the document: '+((stderr||'').trim()||err?.message||'unknown error'))); }
@@ -1392,7 +1392,7 @@ app.post('/api/settings', (req,res) => {
 });
 app.post('/api/settings/test-telegram', async (req,res) => {
   const {botToken, chatId} = req.body;
-  const r = await sendTelegram('✅ PrintDash test message — Telegram alerts are working.', botToken, chatId);
+  const r = await sendTelegram('✅ Spool test message — Telegram alerts are working.', botToken, chatId);
   if (r && r.ok) res.json({ok:true});
   else res.status(400).json({ok:false, error:(r&&(r.description||r.error))||'Failed to send'});
 });
@@ -1456,7 +1456,7 @@ app.post('/api/cups/printers/:name/default', async (req,res) => {
 
 // ── Simple mode: plain-language printer status ────────────────────────────────
 // Matches each CUPS queue to its SNMP-monitored printer by name (the same convention the
-// rest of PrintDash uses) and turns the raw state into one short sentence plus a hint.
+// rest of Spool uses) and turns the raw state into one short sentence plus a hint.
 function describePrinter(queueName, cupsState) {
   const d = describeQueue(queueName, cupsState);
   if (isDemoName(queueName)) d.hint = (d.hint ? d.hint + ' ' : '') + 'This is a demo printer, so nothing really prints.';
@@ -1589,7 +1589,7 @@ function rememberJobOwner(jobId, username) {
 // ── PWA manifest + service worker ────────────────────────────────────────────
 app.get('/manifest.json', (_req,res) => {
   res.json({
-    name:'PrintDash', short_name:'PrintDash', start_url:'/',
+    name:'Spool', short_name:'Spool', start_url:'/',
     display:'standalone', background_color:'#f6f7f9', theme_color:'#4f46e5',
     description:'Print, scan and keep an eye on your printers',
     icons:[
@@ -1611,7 +1611,7 @@ app.get('/sw.js', (_req,res) => {
   res.send(`
 // Only static assets are cached; pages and API calls always go to the network
 // (a page cache could show one user's screen to another on a shared device).
-const CACHE='printdash-v4', SHARE='printdash-share';
+const CACHE='spool-v5', SHARE='spool-share';
 self.addEventListener('install',()=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE&&k!==SHARE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{
@@ -1648,7 +1648,7 @@ self.addEventListener('fetch',e=>{
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log('=======================================');
-  console.log('  PrintDash v5 -> http://0.0.0.0:'+PORT);
+  console.log('  Spool -> http://0.0.0.0:'+PORT);
   console.log('  Data folder  -> '+path.resolve(DATA_DIR));
   console.log('  Scan folder  -> '+SCAN_DIR);
   console.log('  Upload dir   -> '+UPLOAD_DIR);

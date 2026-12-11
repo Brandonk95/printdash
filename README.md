@@ -1,8 +1,8 @@
-# PrintDash
+# Spool
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
-  <img alt="PrintDash overview: two printers with their ink, toner and paper levels" src="docs/screenshots/dashboard-light.png">
+  <img alt="Spool overview: two printers with their ink, toner and paper levels" src="docs/screenshots/dashboard-light.png">
 </picture>
 
 A self-hosted printer dashboard with SNMP toner/status monitoring, print job control, network scanning and Telegram alerts — plus a **simple mode**: a focused print screen for family members who just want to print without the admin dashboard. Runs as a single Node.js process or a single Docker container (CasaOS-ready).
@@ -14,7 +14,7 @@ A self-hosted printer dashboard with SNMP toner/status monitoring, print job con
 </p>
 <p align="center"><em>Simple mode on a phone: home, printing several photos, and scanning.</em></p>
 
-> Based on [PrintDash by isuruwa](https://github.com/isuruwa/printdash) (MIT). Screenshots were taken in [demo mode](#demo-mode).
+> Spool was called PrintDash until December 2026. Based on [PrintDash by isuruwa](https://github.com/isuruwa/printdash) (MIT). Screenshots were taken in [demo mode](#demo-mode).
 
 ---
 
@@ -25,7 +25,7 @@ The Docker image bundles everything: the app, CUPS for printing, SANE + sane-air
 ### Docker Compose
 
 ```bash
-git clone https://github.com/Brandonk95/printdash.git && cd printdash
+git clone https://github.com/Brandonk95/printdash.git spool && cd spool
 docker compose up -d --build
 ```
 
@@ -33,18 +33,18 @@ Open `http://SERVER_IP:3003` and sign in as `admin` with the `ADMIN_PASSWORD` fr
 
 ### CasaOS
 
-The image `ghcr.io/brandonk95/printdash:latest` is built for amd64 and arm64 on every push by the **Docker image** workflow (`.github/workflows/docker.yml`) and can be pulled without signing in.
+The image `ghcr.io/brandonk95/spool:latest` is built for amd64 and arm64 on every push by the **Docker image** workflow (`.github/workflows/docker.yml`) and can be pulled without signing in.
 
-1. Copy `casaos/docker-compose.yml`. (Using your own fork? Change the `image:` line to `ghcr.io/<your-username>/printdash:latest` and set the package to **Public** under GitHub → *Packages* → *printdash* → *Package settings*.)
+1. Copy `casaos/docker-compose.yml`. (Using your own fork? Change the `image:` line to `ghcr.io/<your-username>/spool:latest` and set the package to **Public** under GitHub → *Packages* → *spool* → *Package settings*.)
 2. In CasaOS: **App Store → + (Custom Install) → Import**, paste the file, and install.
 
    Sign in as `admin` / `admin123` and change the password.
 
-Data lands in `/DATA/AppData/printdash/` and scans in `/DATA/Documents/Scans`.
+Data lands in `/DATA/AppData/spool/` and scans in `/DATA/Documents/Scans`.
 
 ### Container notes
 
-- **Host networking** is used so PrintDash can reach printers on your LAN (SNMP monitoring, network discovery). CUPS inside the container only listens on an internal socket, so it never clashes with a CUPS server on the host.
+- **Host networking** is used so Spool can reach printers on your LAN (SNMP monitoring, network discovery). CUPS inside the container only listens on an internal socket, so it never clashes with a CUPS server on the host.
 - **Volumes:** `/data` (users, printers, settings, sessions, scanner config), `/etc/cups` (print queues), `/scans` (scanned files).
 - **USB printers:** uncomment the `devices` section in `docker-compose.yml`.
 - **Smaller image:** `docker build --build-arg WITH_OFFICE=false .` drops LibreOffice (~400 MB); Office files then need to be saved as PDF first.
@@ -68,7 +68,7 @@ Turn on **Simple mode** for a user (Users → edit → *Simple mode*) and they g
 
 If the printer has a scanner, there's also **Scan a document**: choose color or black & white, scan, check the page, add more pages, then **Done** saves them as one PDF. From there they can **Save or send it** (the phone's share sheet: Files, Mail, Messages…) or **Print a copy**.
 
-On a phone, the page offers a one-time tip for adding it to the home screen. On Android, once it's added, **Share → PrintDash** from any app (Gmail, Photos, Files) opens the file straight on the print screen.
+On a phone, the page offers a one-time tip for adding it to the home screen. On Android, once it's added, **Share → Spool** from any app (Gmail, Photos, Files) opens the file straight on the print screen.
 
 No printer setup, queues or user management. Optional per-user settings: a display name (*"Hello, Mom!"*) and a fixed printer.
 
@@ -152,8 +152,8 @@ sudo apt update
 sudo apt install -y cups cups-client sane-utils sane-airscan samba printer-driver-all
 sudo usermod -aG lpadmin $USER
 
-git clone https://github.com/Brandonk95/printdash.git
-cd printdash
+git clone https://github.com/Brandonk95/printdash.git spool
+cd spool
 npm install
 cp printers.example.json printers.json
 cp settings.example.json settings.json
@@ -168,7 +168,7 @@ npm start
 Production (PM2):
 
 ```bash
-pm2 start server.js --name printdash
+pm2 start server.js --name spool
 pm2 save
 
 ```
@@ -212,7 +212,7 @@ SANE — edit `/etc/sane.d/airscan.conf`, under `[devices]`:
 scanimage -L
 ```
 
-Name must match exactly in: PrintDash printer name, CUPS queue name, airscan.conf entry.
+Name must match exactly in: Spool printer name, CUPS queue name, airscan.conf entry.
 
 ### 6. Add a user
 
