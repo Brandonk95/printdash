@@ -729,7 +729,7 @@ async function userModal(u) {
     const body = {
       displayName: $('#um-display').value.trim(),
       role: $('[data-seg="role"] .on', m.el).dataset.val,
-      printerAccess: $$('.um-printer:checked', m.el).map(x => Number(x.value)),
+      printerAccess: $$('.um-printer:checked', m.el).map(x => /^\d+$/.test(x.value) ? Number(x.value) : x.value),
       simpleMode: $('#um-simple').checked,
       simplePrinter: $('#um-simple-printer').value,
     };
@@ -780,6 +780,8 @@ function loginLinkModal(username) {
 }
 
 // ── Actions (event delegation) ────────────────────────────────────────────────
+// Real printers have numeric ids, demo printers text ones; data attributes are always text.
+const printerById = id => S.printers.find(p => String(p.id) === String(id));
 const ACTIONS = {
   refresh: async btn => {
     await withBusy(btn, async () => {
@@ -788,14 +790,14 @@ const ACTIONS = {
     });
   },
   'add-printer': () => printerModal(null),
-  'edit-printer': el => printerModal(S.printers.find(p => p.id === Number(el.dataset.id))),
+  'edit-printer': el => printerModal(printerById(el.dataset.id)),
   'delete-printer': async el => {
-    const p = S.printers.find(x => x.id === Number(el.dataset.id));
+    const p = printerById(el.dataset.id);
     if (!await confirmDialog({ title: `Remove ${p ? p.name : 'printer'}?`, message: 'PrintDash stops monitoring it and removes its print queue and scanner. Anything still waiting to print on it is cancelled.', confirmText: 'Remove', danger: true })) return;
     $$('.overlay').forEach(o => o.remove());
     try { await api.del('/api/printers/' + el.dataset.id); toast('Printer removed'); route(); } catch (e) { toast(e.message, 'bad'); }
   },
-  details: el => { const p = S.printers.find(x => x.id === Number(el.dataset.id)); if (p) detailsDrawer(p, el.dataset.tab); },
+  details: el => { const p = printerById(el.dataset.id); if (p) detailsDrawer(p, el.dataset.tab); },
   print: btn => submitPrint(btn),
   'clear-file': () => { printState.file = null; $('#file-slot').innerHTML = ''; $('#pf').value = ''; },
   scan: async btn => {

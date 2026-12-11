@@ -209,7 +209,9 @@ function applyUserFields(u, body) {
     if (d) u.displayName = d; else delete u.displayName;
   }
   if (printerAccess !== undefined) {
-    if (Array.isArray(printerAccess) && printerAccess.length) u.printerAccess = printerAccess.map(Number);
+    // Real printers have numeric ids; demo printers have text ids like "demo-inkjet".
+    const ids = Array.isArray(printerAccess) ? printerAccess.map(v => /^\d+$/.test(String(v)) ? Number(v) : String(v||'')).filter(v => v !== '') : [];
+    if (ids.length) u.printerAccess = ids;
     else delete u.printerAccess; // empty/[] => unrestricted
   }
   if (simpleMode !== undefined) { if (simpleMode) u.simpleMode = true; else delete u.simpleMode; }
@@ -323,12 +325,17 @@ const DEMO_PRINTERS = [
   { id:'demo-laser',  name:'Demo-Office-Laser', ip:'192.0.2.10', brand:'hp',    location:'Demo', community:'public', demo:true },
   { id:'demo-inkjet', name:'Demo-Photo-Inkjet', ip:'192.0.2.11', brand:'epson', location:'Demo', community:'public', demo:true },
 ];
-const DEMO_SCANNER = { id:'demo:192.0.2.10', label:'Demo scanner' };
+// Each demo printer has its own scanner, so a user limited to one printer still gets one.
+const DEMO_SCANNERS = [
+  { id:'demo:192.0.2.10', label:'Demo Office Laser scanner' },
+  { id:'demo:192.0.2.11', label:'Demo Photo Inkjet scanner' },
+];
+const isDemoScanner = id => demoOn() && DEMO_SCANNERS.some(d => d.id === id);
 const allPrinters = () => demoOn() ? PRINTERS.concat(DEMO_PRINTERS) : PRINTERS;
 const isDemoName = n => demoOn() && DEMO_PRINTERS.some(p => p.name.toLowerCase() === String(n||'').toLowerCase());
-const demo = { jobs: [], next: 1, paused: new Set(), defaultName: null, started: Date.now(),
+const demo = { jobs: [], next: 1, paused: new Set(), defaultName: null, started: Date.now(), lastDone: {},
   pages: { 'demo-laser': 18342, 'demo-inkjet': 2391 } };
-function resetDemo() { demo.jobs = []; demo.paused.clear(); demo.defaultName = null; }
+function resetDemo() { demo.jobs = []; demo.paused.clear(); demo.defaultName = null; demo.lastDone = {}; }
 // Moves each demo printer's jobs along: waiting → printing → finished, one at a time.
 function demoTick() {
   const now = Date.now();
@@ -337,8 +344,13 @@ function demoTick() {
     for (;;) {
       const cur = demo.jobs.find(j => j.printer === p.name && (j.state === 'queued' || j.state === 'printing'));
       if (!cur) break;
-      if (cur.state === 'queued') { if (now < cur.readyAt) break; cur.state = 'printing'; cur.doneAt = Math.max(now, cur.readyAt) + cur.duration; }
-      if (cur.state === 'printing') { if (now < cur.doneAt) break; cur.state = 'completed'; demo.pages[p.id] += cur.sheets; }
+      // Times follow a timeline, so jobs finish on schedule even when nobody is watching.
+      if (cur.state === 'queued') {
+        const start = Math.max(cur.readyAt, demo.lastDone[p.name] || 0);
+        if (now < start) break;
+        cur.state = 'printing'; cur.doneAt = start + cur.duration;
+      }
+      if (cur.state === 'printing') { if (now < cur.doneAt) break; cur.state = 'completed'; demo.lastDone[p.name] = cur.doneAt; demo.pages[p.id] += cur.sheets; }
     }
   }
   if (demo.jobs.length > 200) demo.jobs.splice(0, demo.jobs.length - 200);
@@ -352,7 +364,9 @@ function demoPrint(printerName, copies, filePath) {
   return { jobId: id, message: 'request id is ' + id + ' (demo, nothing was printed)' };
 }
 const demoJobLine = j => ({ id: j.id, printer: j.printer, jobNum: String(j.num), user: j.user, sizeBytes: j.size,
-  submitted: new Date(j.at).toString(), raw: '', demo: true, demoStatus: j.state });
+  submitted: demoTime(j.at), raw: '', demo: true, demoStatus: j.state });
+// Same style as the dates CUPS gives for real jobs, e.g. "Thu Dec 10 19:23:13 2026".
+const demoTime = t => { const d = new Date(t); return d.toDateString().slice(0, 10) + ' ' + d.toTimeString().slice(0, 8) + ' ' + d.getFullYear(); };
 // Printer status in the same shape getPrinterData() returns for a real printer.
 function demoData(p) {
   demoTick();
@@ -992,6 +1006,7 @@ function setPrinterEnabled(name, enabled) {
       if (enabled) {
         demo.paused.delete(p.name);
         demo.jobs.filter(j => j.printer === p.name && j.state === 'queued').forEach(j => { j.readyAt = Math.max(j.readyAt, Date.now() + 800); });
+        demo.lastDone[p.name] = Math.min(demo.lastDone[p.name] || 0, Date.now());
       } else demo.paused.add(p.name);
       return resolve(true);
     }
@@ -1168,7 +1183,7 @@ let scanDevicesCache = { devices: [], at: 0 };
 const SCAN_DEVICES_TTL_MS = 30 * 1000;
 async function listScanDevices(forceRefresh) {
   const devices = await listRealScanDevices(forceRefresh);
-  return demoOn() ? devices.concat([DEMO_SCANNER]) : devices;
+  return demoOn() ? devices.concat(DEMO_SCANNERS) : devices;
 }
 function listRealScanDevices(forceRefresh) {
   if (!forceRefresh && (Date.now() - scanDevicesCache.at) < SCAN_DEVICES_TTL_MS) {
@@ -1190,7 +1205,7 @@ function triggerScan(deviceId, source, username) {
   return new Promise((resolve, reject) => {
     if (!deviceId) return reject(new Error('No scanner device specified'));
     const file = path.join(SCAN_DIR, `scan-${Date.now()}.pdf`);
-    if (deviceId === DEMO_SCANNER.id && demoOn()) {
+    if (isDemoScanner(deviceId)) {
       return setTimeout(() => {
         try { fs.writeFileSync(file, jpegsToPdf([demoScanPage('Color')], 200)); setScanOwner(path.basename(file), username); resolve(path.basename(file)); }
         catch (e) { reject(e); }
@@ -1522,7 +1537,7 @@ app.post('/api/simple/scan/page', async (req,res) => {
   const file = path.join(dir, id + '.jpg');
   const mode = (req.body && req.body.color) === 'gray' ? 'Gray' : 'Color';
   scanBusy.add(user.username);
-  if (dev.id === DEMO_SCANNER.id) {
+  if (isDemoScanner(dev.id)) {
     return setTimeout(() => {
       scanBusy.delete(user.username);
       try { fs.writeFileSync(file, demoScanPage(mode)); res.json({ ok:true, id, pages: pendingPages(user).length }); }

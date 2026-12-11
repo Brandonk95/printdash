@@ -1,10 +1,20 @@
 # PrintDash
 
-<img width="1376" height="768" alt="PrintDash Banner" src="https://github.com/user-attachments/assets/312fb595-4a8f-41dc-8233-bd5df12c4ded" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
+  <img alt="PrintDash overview: two printers with their ink, toner and paper levels" src="docs/screenshots/dashboard-light.png">
+</picture>
 
 A self-hosted printer dashboard with SNMP toner/status monitoring, print job control, network scanning and Telegram alerts — plus a **simple mode**: a focused print screen for family members who just want to print without the admin dashboard. Runs as a single Node.js process or a single Docker container (CasaOS-ready).
 
-> Based on [PrintDash by isuruwa](https://github.com/isuruwa/printdash) (MIT).
+<p align="center">
+  <img width="30%" alt="Simple mode home screen: Hello, Mom! The printer is ready" src="docs/screenshots/simple-home.png">
+  <img width="30%" alt="Simple mode with three photos ready to print, copies, sides and color" src="docs/screenshots/simple-print.png">
+  <img width="30%" alt="Simple mode scan review: Page 1 scanned" src="docs/screenshots/simple-scan.png">
+</p>
+<p align="center"><em>Simple mode on a phone: home, printing several photos, and scanning.</em></p>
+
+> Based on [PrintDash by isuruwa](https://github.com/isuruwa/printdash) (MIT). Screenshots were taken in [demo mode](#demo-mode).
 
 ---
 
@@ -15,7 +25,7 @@ The Docker image bundles everything: the app, CUPS for printing, SANE + sane-air
 ### Docker Compose
 
 ```bash
-git clone <your fork> printdash && cd printdash
+git clone https://github.com/Brandonk95/printdash.git && cd printdash
 docker compose up -d --build
 ```
 
@@ -23,9 +33,12 @@ Open `http://SERVER_IP:3003` and sign in as `admin` with the `ADMIN_PASSWORD` fr
 
 ### CasaOS
 
-1. Push this repo to your GitHub account. The **Docker image** workflow (`.github/workflows/docker.yml`) builds `ghcr.io/<your-username>/printdash:latest` for amd64 and arm64. In GitHub → your profile → *Packages* → *printdash* → *Package settings*, set visibility to **Public** so CasaOS can pull it without credentials.
-2. Open `casaos/docker-compose.yml` and replace `YOUR_GITHUB_USERNAME` (lowercase).
-3. In CasaOS: **App Store → + (Custom Install) → Import**, paste the file, and install.
+The image `ghcr.io/brandonk95/printdash:latest` is built for amd64 and arm64 on every push by the **Docker image** workflow (`.github/workflows/docker.yml`) and can be pulled without signing in.
+
+1. Copy `casaos/docker-compose.yml`. (Using your own fork? Change the `image:` line to `ghcr.io/<your-username>/printdash:latest` and set the package to **Public** under GitHub → *Packages* → *printdash* → *Package settings*.)
+2. In CasaOS: **App Store → + (Custom Install) → Import**, paste the file, and install.
+
+   Sign in as `admin` / `admin123` and change the password.
 
 Data lands in `/DATA/AppData/printdash/` and scans in `/DATA/Documents/Scans`.
 
@@ -41,6 +54,8 @@ Data lands in `/DATA/AppData/printdash/` and scans in `/DATA/Documents/Scans`.
 ## Demo mode
 
 No printer yet, or want to show someone how it works first? Turn on **Settings → Demo mode**. It adds two pretend printers, an office laser and a photo inkjet that's low on yellow ink, plus a pretend scanner. Everything works with them: supplies and alerts, the print queue (pause, resume, cancel), printing from the dashboard and from simple mode, and scanning, which returns a sample page. Nothing is actually printed. Your real printers keep working alongside the demo ones, and turning demo mode off removes them.
+
+<p align="center"><img width="80%" alt="Print queue with a paused printer, waiting jobs and recent history" src="docs/screenshots/print-queue.png"></p>
 
 ## Simple mode
 
@@ -59,6 +74,8 @@ No printer setup, queues or user management. Optional per-user settings: a displ
 
 **No passwords:** on the Users page, click **Sign-in link** to get a link and QR code. Scan it with their phone (or open it on their computer) and they stay signed in for a year. Add it to the home screen and it works like an app. Making a new link turns the old one off; devices already signed in stay signed in.
 
+<p align="center"><img width="80%" alt="Sign-in link dialog with a QR code for Mom" src="docs/screenshots/sign-in-link.png"></p>
+
 Admins can see exactly what a simple-mode user sees at `/simple`.
 
 **Scans are private.** Each user sees, downloads and deletes only their own scans. Admins see all of them on the Scans page, with who made each one. Files that land in the scan folder some other way (for example the printer's own scan-to-folder) are visible to admins only.
@@ -75,6 +92,8 @@ Admins can see exactly what a simple-mode user sees at `/simple`.
 - Online/offline state with consecutive-failure debounce (avoids false alarms from transient SNMP timeouts)
 - Page count tracking with history per printer
 - Uptime display
+
+<p align="center"><img width="80%" alt="Printer details panel showing ink and paper levels" src="docs/screenshots/printer-details.png"></p>
 
 ### Print Management (via CUPS)
 - View all CUPS print queues and their current status
@@ -133,7 +152,7 @@ sudo apt update
 sudo apt install -y cups cups-client sane-utils sane-airscan samba printer-driver-all
 sudo usermod -aG lpadmin $USER
 
-git clone https://github.com/isuruwa/printdash.git
+git clone https://github.com/Brandonk95/printdash.git
 cd printdash
 npm install
 cp printers.example.json printers.json
