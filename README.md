@@ -25,7 +25,7 @@ The Docker image bundles everything: the app, CUPS for printing, SANE + sane-air
 ### Docker Compose
 
 ```bash
-git clone https://github.com/Brandonk95/printdash.git spool && cd spool
+git clone https://github.com/Brandonk95/spool.git && cd spool
 docker compose up -d --build
 ```
 
@@ -152,7 +152,7 @@ sudo apt update
 sudo apt install -y cups cups-client sane-utils sane-airscan samba printer-driver-all
 sudo usermod -aG lpadmin $USER
 
-git clone https://github.com/Brandonk95/printdash.git spool
+git clone https://github.com/Brandonk95/spool.git
 cd spool
 npm install
 cp printers.example.json printers.json

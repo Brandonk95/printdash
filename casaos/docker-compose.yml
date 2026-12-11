@@ -1,6 +1,6 @@
 # Spool for CasaOS
 #
-# 1. Pushing to github.com/Brandonk95/printdash runs the "Docker image" GitHub Action, which
+# 1. Pushing to github.com/Brandonk95/spool runs the "Docker image" GitHub Action, which
 #    publishes ghcr.io/brandonk95/spool:latest. Make the package public once
 #    (GitHub → your profile → Packages → spool → Package settings → Change visibility).
 # 2. In CasaOS: App Store → "+" (Custom Install) → Import → paste this file → Install.
@@ -62,7 +62,7 @@ x-casaos:
   author: Spool
   developer: Spool
   category: Utilities
-  icon: https://raw.githubusercontent.com/brandonk95/printdash/main/public/assets/icon.svg
+  icon: https://raw.githubusercontent.com/brandonk95/spool/main/public/assets/icon.svg
   tagline:
     en_us: Easy printing for the whole family
   description:
